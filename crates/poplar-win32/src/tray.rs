@@ -1,20 +1,25 @@
 //! The notification-area icon and its right-click menu. Only `Window` uses this module: the
 //! window owns its icon, so the icon can never outlive the window it reports to.
 
+use std::ptr;
+
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW, NOTIFY_ICON_MESSAGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
-    SetForegroundWindow, TrackPopupMenu, HMENU, IDI_APPLICATION, MENU_ITEM_FLAGS, MF_CHECKED,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_RIGHTBUTTON, WM_NULL,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, LoadImageW, PostMessageW,
+    SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IMAGE_ICON, LR_DEFAULTCOLOR,
+    MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXSMICON,
+    TPM_RIGHTBUTTON, WM_NULL,
 };
 
 use crate::window::{MenuCommand, WM_TRAY};
-use crate::{os, struct_size, Error};
+use crate::{dpi, os, struct_size, Error};
 
 /// Identifies this icon among the window's icons; there is only one.
 const ICON_ID: u32 = 1;
@@ -39,39 +44,98 @@ impl Tooltip {
     }
 }
 
-/// Adds the icon for `hwnd` to the notification area, also again after Explorer restarts.
-pub(super) fn add(hwnd: HWND, tooltip: Tooltip) -> Result<(), Error> {
-    notify(hwnd, tooltip, NIM_ADD, "Shell_NotifyIconW(NIM_ADD)")
+/// The tray icon's image, loaded once from the executable's resources and destroyed on drop.
+/// The shell keeps its own copy of what it was given, so this only has to live as long as
+/// the icon may still be added or changed.
+#[derive(Debug)]
+pub(super) struct Icon(HICON);
+
+impl Icon {
+    /// Loads icon group `resource` of the executable at the small-icon size for the primary
+    /// monitor's DPI, picking the closest image in the group.
+    pub(super) fn load(resource: u16) -> Result<Self, Error> {
+        let dpi = dpi::primary_monitor_dpi()?;
+
+        // SAFETY: takes plain values only. A DPI the call rejects yields 0, which makes
+        // LoadImageW use the image's own size instead.
+        let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) };
+
+        // SAFETY: a null name asks for the executable's own module, which lives as long as
+        // the process.
+        let module = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(os("GetModuleHandleW"))?;
+
+        // MAKEINTRESOURCEW: an integer id passed in place of a name pointer.
+        let name = PCWSTR(ptr::without_provenance(usize::from(resource)));
+
+        // SAFETY: `module` is this executable, and `name` is an integer id the call never
+        // dereferences. Without LR_SHARED the icon is a private copy, owned by the new value.
+        let image = unsafe { LoadImageW(module, name, IMAGE_ICON, side, side, LR_DEFAULTCOLOR) }
+            .map_err(os("LoadImageW"))?;
+
+        Ok(Self(HICON(image.0)))
+    }
 }
 
-pub(super) fn set_tooltip(hwnd: HWND, tooltip: Tooltip) -> Result<(), Error> {
-    notify(hwnd, tooltip, NIM_MODIFY, "Shell_NotifyIconW(NIM_MODIFY)")
+impl Drop for Icon {
+    fn drop(&mut self) {
+        // SAFETY: the icon was loaded by `Icon::load` without LR_SHARED, so it is ours to
+        // destroy, and it is destroyed exactly once, here.
+        let destroyed = unsafe { DestroyIcon(self.0) };
+
+        // Only an invalid handle makes this fail, which ownership rules out.
+        debug_assert!(destroyed.is_ok(), "DestroyIcon failed");
+    }
+}
+
+/// Adds the icon for `hwnd` to the notification area, also again after Explorer restarts.
+pub(super) fn add(hwnd: HWND, icon: &Icon, tooltip: Tooltip) -> Result<(), Error> {
+    notify(
+        hwnd,
+        Some(icon),
+        tooltip,
+        NIM_ADD,
+        "Shell_NotifyIconW(NIM_ADD)",
+    )
+}
+
+pub(super) fn set_tooltip(hwnd: HWND, icon: &Icon, tooltip: Tooltip) -> Result<(), Error> {
+    notify(
+        hwnd,
+        Some(icon),
+        tooltip,
+        NIM_MODIFY,
+        "Shell_NotifyIconW(NIM_MODIFY)",
+    )
 }
 
 pub(super) fn remove(hwnd: HWND) -> Result<(), Error> {
     notify(
         hwnd,
+        None,
         Tooltip::new(""),
         NIM_DELETE,
         "Shell_NotifyIconW(NIM_DELETE)",
     )
 }
 
+/// `icon` is `None` only for `NIM_DELETE`, which ignores it.
 fn notify(
     hwnd: HWND,
+    icon: Option<&Icon>,
     tooltip: Tooltip,
     message: NOTIFY_ICON_MESSAGE,
     call: &'static str,
 ) -> Result<(), Error> {
-    // SAFETY: IDI_APPLICATION names a shared system icon, valid for the life of the process;
-    // shared icons must not be freed, and this one never is.
-    let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.map_err(os("LoadIconW"))?;
+    let (flags, icon) = match icon {
+        Some(icon) => (NIF_ICON | NIF_MESSAGE | NIF_TIP, icon.0),
+        None => (NIF_MESSAGE | NIF_TIP, HICON::default()),
+    };
 
     let data = NOTIFYICONDATAW {
         cbSize: struct_size::<NOTIFYICONDATAW>(),
         hWnd: hwnd,
         uID: ICON_ID,
-        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uFlags: flags,
         uCallbackMessage: WM_TRAY,
         hIcon: icon,
         szTip: tooltip.0,

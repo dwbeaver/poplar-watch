@@ -11,5 +11,9 @@ categories.workspace = true
 poplar-core.workspace = true
 poplar-win32.workspace = true
 
+# Turns the tray icon's PNG images into bitmaps in build.rs only; nothing ships in the binary.
+[build-dependencies]
+png.workspace = true
+
 [lints]
 workspace = true

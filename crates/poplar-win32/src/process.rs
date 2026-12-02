@@ -12,6 +12,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
 use crate::{os, Error};
+use poplar_core::product::DISPLAY_NAME;
 
 /// Held while this process is the running widget. A second launch sees it and quits.
 #[derive(Debug)]
@@ -82,15 +83,9 @@ pub fn report_fatal(message: &str) {
     }
 
     let text = HSTRING::from(message);
+    let title = HSTRING::from(DISPLAY_NAME);
 
     // SAFETY: both strings are NUL-terminated and outlive the call. The result is the button
     // pressed, which has only one choice.
-    unsafe {
-        MessageBoxW(
-            HWND::default(),
-            &text,
-            w!("poplar-watch"),
-            MB_OK | MB_ICONERROR,
-        )
-    };
+    unsafe { MessageBoxW(HWND::default(), &text, &title, MB_OK | MB_ICONERROR) };
 }

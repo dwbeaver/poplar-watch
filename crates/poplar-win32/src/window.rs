@@ -14,7 +14,7 @@ use std::num::NonZeroU32;
 use std::ptr;
 use std::time::Duration;
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,6 +34,7 @@ use crate::surface::Surface;
 use crate::tray::{self, Tooltip};
 use crate::{dpi, os, struct_size, Error};
 use poplar_core::layout::ScreenRect;
+use poplar_core::product::DISPLAY_NAME;
 
 const CLASS_NAME: PCWSTR = w!("PoplarWatchWidget");
 
@@ -147,17 +148,24 @@ pub struct Window {
     hwnd: HWND,
     /// Boxed so its address stays fixed while the window procedure refers to it.
     inbox: Box<Inbox>,
+    /// The tray icon's image. Fields drop after `Window::drop` has removed the icon from
+    /// the notification area, so the image is never destroyed while the shell uses it.
+    tray_icon: tray::Icon,
     /// The tray icon's current tooltip, kept to re-add the icon after Explorer restarts.
     tooltip: Cell<Tooltip>,
 }
 
 impl Window {
-    /// Creates the window, hidden and empty.
+    /// Creates the window, hidden and empty. `tray_icon` is the id of the icon group
+    /// resource in the executable that the tray icon shows.
     ///
     /// # Errors
     ///
     /// Returns the [`Error`] of the Win32 call that failed.
-    pub fn create() -> Result<Self, Error> {
+    pub fn create(tray_icon: u16) -> Result<Self, Error> {
+        // Loaded before the window exists, so a failure leaves no window behind.
+        let tray_icon = tray::Icon::load(tray_icon)?;
+
         // SAFETY: a null name asks for the executable's own module, which lives as long as
         // the process.
         let instance =
@@ -186,15 +194,18 @@ impl Window {
             destroyed: Cell::new(false),
         });
 
+        let title = HSTRING::from(DISPLAY_NAME);
+
         // LAYERED + TRANSPARENT: per-pixel alpha, and clicks fall through to the desktop.
         // TOOLWINDOW + NOACTIVATE: not in Alt+Tab, never takes focus.
-        // SAFETY: the class is registered. The creation parameter points at the boxed inbox,
-        // which outlives the window because `Window::drop` destroys the window first.
+        // SAFETY: the class is registered, and the window copies the title, which outlives
+        // the call. The creation parameter points at the boxed inbox, which outlives the
+        // window because `Window::drop` destroys the window first.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 CLASS_NAME,
-                w!("poplar-watch"),
+                &title,
                 WS_POPUP,
                 0,
                 0,
@@ -211,6 +222,7 @@ impl Window {
         Ok(Self {
             hwnd,
             inbox,
+            tray_icon,
             tooltip: Cell::new(Tooltip::new("")),
         })
     }
@@ -366,7 +378,7 @@ impl Window {
     ///
     /// Returns the [`Error`] of the Win32 call that failed.
     pub fn show_tray_icon(&self) -> Result<(), Error> {
-        tray::add(self.live()?, self.tooltip.get())
+        tray::add(self.live()?, &self.tray_icon, self.tooltip.get())
     }
 
     /// Changes the tray icon's tooltip. Text beyond what Windows shows is cut.
@@ -377,7 +389,7 @@ impl Window {
     pub fn set_tray_tooltip(&self, text: &str) -> Result<(), Error> {
         self.tooltip.set(Tooltip::new(text));
 
-        tray::set_tooltip(self.live()?, self.tooltip.get())
+        tray::set_tooltip(self.live()?, &self.tray_icon, self.tooltip.get())
     }
 
     /// Shows the tray menu and returns once it closes; see `tray::show_menu`.

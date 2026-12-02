@@ -9,16 +9,16 @@ use std::time::{Duration, Instant};
 
 use crate::autostart;
 use crate::config_file::{self, Loaded};
+use crate::resource;
 use crate::scene::Scene;
 use poplar_core::config::Config;
 use poplar_core::layout::{dips_to_px, place};
 use poplar_core::mascot::state::Mascot;
 use poplar_core::metrics::Metrics;
+use poplar_core::product::DISPLAY_NAME;
 use poplar_win32::process::{self, SingleInstance};
 use poplar_win32::window::{self, Event, MenuCommand, Timer, Window};
 use poplar_win32::{counters, dpi, Error};
-
-const NAME: &str = "poplar-watch";
 
 /// Runs the widget until it is told to exit. Returns at once if another instance runs.
 pub(crate) fn run() -> Result<(), Error> {
@@ -30,7 +30,7 @@ pub(crate) fn run() -> Result<(), Error> {
         return Ok(());
     };
 
-    let mut app = App::new(Window::create()?, config_file::load())?;
+    let mut app = App::new(Window::create(resource::TRAY_ICON)?, config_file::load())?;
     app.start()?;
 
     if let Some(error) = awareness {
@@ -255,8 +255,8 @@ impl App {
 
     fn refresh_tooltip(&mut self) {
         let text = match self.problem() {
-            Some(problem) => format!("{NAME}\n{problem}"),
-            None => NAME.to_owned(),
+            Some(problem) => format!("{DISPLAY_NAME}\n{problem}"),
+            None => DISPLAY_NAME.to_owned(),
         };
 
         // Fails while the icon is not added yet; the new text is kept and used when it is.

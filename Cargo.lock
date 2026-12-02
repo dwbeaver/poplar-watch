@@ -123,6 +123,7 @@ dependencies = [
 name = "poplar-watch"
 version = "0.1.0"
 dependencies = [
+ "png",
  "poplar-core",
  "poplar-win32",
 ]
