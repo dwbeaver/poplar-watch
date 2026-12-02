@@ -8,14 +8,14 @@ use super::sprites;
 use crate::metrics::Percent;
 
 /// Samples below this load count towards falling asleep.
-pub(crate) const CALM_BELOW: f32 = 5.0;
+pub(crate) const CALM_BELOW: f32 = 10.0;
 
 /// Consecutive calm samples before the beaver gets drowsy.
 pub(crate) const CALM_SAMPLES: u32 = 5;
 
 /// A sample at or above this load wakes the beaver. Higher than `CALM_BELOW` so load that
 /// hovers around the sleep threshold does not wake it every few seconds.
-pub(crate) const WAKE_AT: f32 = 8.0;
+pub(crate) const WAKE_AT: f32 = 15.0;
 
 /// How long each passing phase lasts. Gulp, reach and lift are each one held frame, long
 /// enough to read and short enough not to interrupt the eating for long.
@@ -36,12 +36,16 @@ const LETTER_SECONDS: f32 = 3.6;
 /// keeps steps under 2 DIPs at a quarter of the eating frame rate or less.
 pub(crate) const SLEEP_FRAME: Duration = Duration::from_millis(250);
 
-/// Mouth toggles per second at or below `CALM_BELOW`, and at full load.
+/// Mouth toggles per second at or below `CALM_BELOW`, and at or above `BUSY_AT`.
 const SLOWEST_CHEW: f32 = 2.0;
 const FASTEST_CHEW: f32 = 10.0;
 
+/// Load at which the chewing is as fast as it gets. An ordinary desktop rarely goes near
+/// 100%, so the full range of speeds is spent on the loads it does see.
+const BUSY_AT: f32 = 60.0;
+
 /// Mouth toggles (six chews) before the branch in hand is drawn one stage shorter. With
-/// `SLOWEST_CHEW` a branch lasts 30 s at idle and 6 s at full load.
+/// `SLOWEST_CHEW` a branch lasts 30 s at idle and 6 s at `BUSY_AT`.
 pub(crate) const TOGGLES_PER_STAGE: f32 = 12.0;
 
 /// The sleep letters, in cells, against progress `p` (0.0..1.0) through one rise. Each letter
@@ -66,9 +70,9 @@ const LETTER_CAPITAL_FROM: f32 = 0.34;
 const LETTER_FADE_EXPONENT: f32 = 0.8;
 
 /// Mouth toggles per second: linear from `SLOWEST_CHEW` at `CALM_BELOW` to `FASTEST_CHEW`
-/// at 100%.
+/// at `BUSY_AT`.
 pub(crate) fn chew_rate(cpu: Percent) -> f32 {
-    let busy = ((cpu.value() - CALM_BELOW) / (100.0 - CALM_BELOW)).clamp(0.0, 1.0);
+    let busy = ((cpu.value() - CALM_BELOW) / (BUSY_AT - CALM_BELOW)).clamp(0.0, 1.0);
 
     SLOWEST_CHEW + (FASTEST_CHEW - SLOWEST_CHEW) * busy
 }
@@ -129,8 +133,9 @@ mod tests {
     #[test]
     fn chewing_speeds_up_linearly_between_the_thresholds() {
         assert!((chew_rate(Percent::new(0.0)) - 2.0).abs() < 1e-5);
-        assert!((chew_rate(Percent::new(5.0)) - 2.0).abs() < 1e-5);
-        assert!((chew_rate(Percent::new(52.5)) - 6.0).abs() < 1e-5);
+        assert!((chew_rate(Percent::new(10.0)) - 2.0).abs() < 1e-5);
+        assert!((chew_rate(Percent::new(35.0)) - 6.0).abs() < 1e-5);
+        assert!((chew_rate(Percent::new(60.0)) - 10.0).abs() < 1e-5);
         assert!((chew_rate(Percent::new(100.0)) - 10.0).abs() < 1e-5);
     }
 

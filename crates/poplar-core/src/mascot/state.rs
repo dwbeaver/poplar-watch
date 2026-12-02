@@ -362,7 +362,7 @@ mod tests {
     #[test]
     fn a_busy_sample_restarts_the_calm_count() {
         let mut mascot = after_calm_samples(4);
-        mascot.on_sample(cpu(6.0), at(5000));
+        mascot.on_sample(cpu(12.0), at(5000));
 
         for second in 6..=9 {
             mascot.on_sample(cpu(1.0), at(second * 1000));
@@ -394,7 +394,7 @@ mod tests {
     fn load_between_the_thresholds_does_not_wake_it() {
         let mut mascot = asleep();
 
-        mascot.on_sample(cpu(7.9), at(7000));
+        mascot.on_sample(cpu(14.9), at(7000));
 
         assert_eq!(mascot.phase, Phase::Sleeping);
     }
@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn waking_gets_up_reaches_lifts_and_eats_a_whole_branch() {
         let mut mascot = asleep();
-        mascot.on_sample(cpu(8.0), at(7000));
+        mascot.on_sample(cpu(15.0), at(7000));
 
         assert_eq!(seen_at(&mut mascot, 7000), (Phase::Waking, Pose::Lying));
         assert_eq!(seen_at(&mut mascot, 7399).0, Phase::Waking);
