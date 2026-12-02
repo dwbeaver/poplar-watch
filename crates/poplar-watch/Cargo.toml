@@ -7,6 +7,11 @@ license.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+# The file people see and double-click; the package keeps its Cargo-style name.
+[[bin]]
+name = "PoplarWatch"
+path = "src/main.rs"
+
 [dependencies]
 poplar-core.workspace = true
 poplar-win32.workspace = true
