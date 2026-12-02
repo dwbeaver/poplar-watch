@@ -108,22 +108,27 @@ fn snap(dips: f32, scale: f32) -> f32 {
     (dips * scale).ceil() / scale
 }
 
-/// A distance in DIPs as whole pixels at `scale`.
+/// A distance in DIPs as whole pixels at `scale`, saturating at the ends of `i32`.
 #[must_use]
 pub fn dips_to_px(dips: f32, scale: f32) -> i32 {
-    i32::try_from(round_isize(dips * scale)).unwrap_or(0)
+    let px = round_isize(dips * scale);
+
+    i32::try_from(px).unwrap_or(if px < 0 { i32::MIN } else { i32::MAX })
 }
 
 /// Top-left corner for a widget of `size` pixels kept `margin` pixels from the `anchor`
 /// corner of `work`.
+///
+/// Saturates rather than overflowing, so an absurd margin puts the widget off screen instead
+/// of wrapping it round to the other side.
 #[must_use]
 pub fn place(anchor: Anchor, work: ScreenRect, size: (i32, i32), margin: (i32, i32)) -> (i32, i32) {
     let (width, height) = size;
     let (margin_x, margin_y) = margin;
-    let left = work.left + margin_x;
-    let right = work.right - margin_x - width;
-    let top = work.top + margin_y;
-    let bottom = work.bottom - margin_y - height;
+    let left = work.left.saturating_add(margin_x);
+    let right = work.right.saturating_sub(margin_x).saturating_sub(width);
+    let top = work.top.saturating_add(margin_y);
+    let bottom = work.bottom.saturating_sub(margin_y).saturating_sub(height);
 
     match anchor {
         Anchor::TopLeft => (left, top),
@@ -186,6 +191,37 @@ mod tests {
     fn margins_scale_with_dpi() {
         assert_eq!(dips_to_px(24.0, 1.0), 24);
         assert_eq!(dips_to_px(24.0, 1.5), 36);
+    }
+
+    #[test]
+    fn a_margin_beyond_i32_saturates_instead_of_wrapping() {
+        let margin = dips_to_px(1.0e30, 4.0);
+
+        assert_eq!(margin, i32::MAX);
+
+        let size = (300, 100);
+        let margins = (margin, margin);
+
+        assert_eq!(
+            place(Anchor::TopLeft, WORK, size, margins),
+            (i32::MAX, i32::MAX)
+        );
+        assert_eq!(
+            place(Anchor::BottomRight, WORK, size, margins),
+            (-2_147_482_027, -2_147_482_707)
+        );
+
+        let left_of_primary = ScreenRect {
+            left: -2560,
+            top: -400,
+            right: -640,
+            bottom: 680,
+        };
+
+        assert_eq!(
+            place(Anchor::TopRight, left_of_primary, size, margins),
+            (i32::MIN, 2_147_483_247)
+        );
     }
 
     #[test]
