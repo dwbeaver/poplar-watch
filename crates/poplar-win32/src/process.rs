@@ -6,6 +6,9 @@ use std::io::Write as _;
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows::Win32::System::LibraryLoader::{
+    SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize,
 };
@@ -51,6 +54,23 @@ impl Drop for SingleInstance {
         // Only an invalid handle makes this fail, which ownership rules out.
         debug_assert!(closed.is_ok(), "CloseHandle failed");
     }
+}
+
+/// Makes later DLL loads that name no full path search System32 only.
+///
+/// That covers loads by this program and by Windows code running in it (GDI+, the shell,
+/// the tray). Without it the executable's own directory is searched first, so a DLL dropped
+/// next to a portable exe in a user-writable folder would be loaded in place of the system
+/// one. Call it first thing: loads made before it, including the executable's imports, are
+/// not covered.
+///
+/// # Errors
+///
+/// Returns the [`Error`] of the Win32 call that failed.
+pub fn restrict_dll_search() -> Result<(), Error> {
+    // SAFETY: takes a flag value only.
+    unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        .map_err(os("SetDefaultDllDirectories"))
 }
 
 /// Hands back the pages startup touched (font enumeration, shell, loader) that the
