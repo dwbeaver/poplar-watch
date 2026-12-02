@@ -54,7 +54,7 @@ impl fmt::Display for ArgsError {
             Self::InvalidValue { flag, value } => write!(f, "invalid value for {flag}: {value}"),
             Self::Unknown(argument) => write!(f, "unknown argument: {argument}"),
             Self::NoSnapshot => f.write_str(
-                "usage: poplar-watch [--snapshot <out.png> [--cpu <0-100>] \
+                "usage: PoplarWatch [--snapshot <out.png> [--cpu <0-100>] \
                  [--state eating|gulp|reach|lift|drowsy|settling|sleeping|waking] \
                  [--time <seconds>] [--stage <1-5>] [--mouth closed|open] \
                  [--background <hex>] [--scale <factor>]]",

@@ -272,7 +272,7 @@ fn version_info() -> Result<Vec<u8>, Box<dyn Error>> {
     let strings = [
         ("FileDescription", DISPLAY_NAME),
         ("FileVersion", &version),
-        ("OriginalFilename", "poplar-watch.exe"),
+        ("OriginalFilename", "PoplarWatch.exe"),
         ("ProductName", DISPLAY_NAME),
         ("ProductVersion", &version),
     ]
