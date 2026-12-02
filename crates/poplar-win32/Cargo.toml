@@ -1,0 +1,15 @@
+[package]
+name = "poplar-win32"
+description = "Every Win32 call poplar-watch makes, behind safe owning types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+poplar-core.workspace = true
+windows.workspace = true
+
+[lints]
+workspace = true

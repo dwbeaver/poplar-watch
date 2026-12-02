@@ -1,0 +1,5 @@
+/target
+/config.toml
+
+# Local agent notes: machine-specific paths, not for the repository.
+/CLAUDE.md

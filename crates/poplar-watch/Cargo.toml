@@ -1,0 +1,15 @@
+[package]
+name = "poplar-watch"
+description = "Ultra-light system monitor widget that sits on the Windows desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+poplar-core.workspace = true
+poplar-win32.workspace = true
+
+[lints]
+workspace = true

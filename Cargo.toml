@@ -1,0 +1,125 @@
+[workspace]
+resolver = "2"
+members = ["crates/poplar-core", "crates/poplar-win32", "crates/poplar-watch"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+keywords = ["system-monitor", "desktop", "widget", "windows"]
+categories = ["gui", "os::windows-apis"]
+
+[workspace.dependencies]
+poplar-core = { path = "crates/poplar-core" }
+poplar-win32 = { path = "crates/poplar-win32" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+png = "0.18"
+
+[workspace.dependencies.windows]
+version = "0.58"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+# Rust anti-slop lint set; every crate opts in with `[lints] workspace = true`.
+# Gate: cargo clippy --workspace --all-targets -- -D warnings
+[workspace.lints.rust]
+# An `unsafe fn` body is not one big unsafe block: each operation needs its own.
+unsafe_op_in_unsafe_fn = "warn"
+unreachable_pub = "warn"
+ambiguous_negative_literals = "warn"
+missing_debug_implementations = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unused_lifetimes = "warn"
+
+[workspace.lints.clippy]
+cargo = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+correctness = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+
+# unsafe is small and justified
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+
+# keep type evidence: no inferred or function-pointer casts
+as_underscore = "warn"
+as_pointer_underscore = "warn"
+fn_to_numeric_cast_any = "warn"
+
+# enums are matched exhaustively
+wildcard_enum_match_arm = "warn"
+
+# errors carry information
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+let_underscore_must_use = "warn"
+unused_result_ok = "warn"
+map_err_ignore = "warn"
+assertions_on_result_states = "warn"
+
+# nothing left behind, nothing silenced without a reason
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+# no copies made to quiet the borrow checker
+clone_on_ref_ptr = "warn"
+redundant_clone = "warn"
+needless_collect = "warn"
+
+# consistency
+mod_module_files = "warn"
+deref_by_slicing = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+if_then_some_else_none = "warn"
+redundant_type_annotations = "warn"
+renamed_function_params = "warn"
+semicolon_outside_block = "warn"
+unneeded_field_pattern = "warn"
+too_long_first_doc_paragraph = "warn"
+
+# Opt-outs. Dependency versions are not ours to choose.
+multiple_crate_versions = "allow"
+
+# build.rs resamples full-size art; unoptimised it takes seconds, optimised a fraction.
+[profile.dev.build-override]
+opt-level = 3
+
+[profile.release.build-override]
+opt-level = 3
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

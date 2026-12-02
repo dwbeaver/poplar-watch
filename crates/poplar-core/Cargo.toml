@@ -1,0 +1,19 @@
+[package]
+name = "poplar-core"
+description = "Rules, arithmetic and pixel compositing for poplar-watch; knows nothing about the operating system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+
+# Decodes the source art in build.rs only; nothing PNG-related ships in the binary.
+[build-dependencies]
+png.workspace = true
+
+[lints]
+workspace = true

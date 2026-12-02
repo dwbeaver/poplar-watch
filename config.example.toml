@@ -1,0 +1,10 @@
+# Copy to config.toml next to poplar-watch.exe. Every key is optional.
+# If the file cannot be parsed, the widget uses the defaults below and says why in the
+# tray icon's tooltip and at the top of its menu. Fix the file, then use "Reload config".
+
+anchor = "top-right"        # top-left | top-right | bottom-left | bottom-right
+margin_x = 24.0             # distance from that corner, in DIPs
+margin_y = 24.0
+interval_ms = 1000          # sampling period, clamped to 250..60000
+color = "#F4F4F5"           # ink for text, lines and the beaver
+outline_color = "#0B0F14"   # thin outline that keeps the ink legible on bright wallpaper
