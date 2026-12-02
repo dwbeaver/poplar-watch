@@ -9,8 +9,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
-    SetForegroundWindow, TrackPopupMenu, HMENU, IDI_APPLICATION, MENU_ITEM_FLAGS, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, TPM_RIGHTBUTTON, WM_NULL,
+    SetForegroundWindow, TrackPopupMenu, HMENU, IDI_APPLICATION, MENU_ITEM_FLAGS, MF_CHECKED,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 use crate::window::{MenuCommand, WM_TRAY};
@@ -92,17 +92,31 @@ fn notify(
 }
 
 /// Shows the menu at the cursor and returns once it closes. The chosen command is posted to
-/// `hwnd` as `WM_COMMAND`. `problem`, when given, heads the menu as a disabled line.
+/// `hwnd` as `WM_COMMAND`. `problem`, when given, heads the menu as a disabled line, and
+/// `starts_with_windows` sets the check mark of that item.
 ///
 /// Runs a modal message loop: the window procedure keeps running meanwhile, which is safe
 /// because it only queues events.
-pub(super) fn show_menu(hwnd: HWND, problem: Option<&str>) -> Result<(), Error> {
+pub(super) fn show_menu(
+    hwnd: HWND,
+    problem: Option<&str>,
+    starts_with_windows: bool,
+) -> Result<(), Error> {
     let menu = PopupMenu::new()?;
 
     if let Some(problem) = problem {
         menu.append(MF_STRING | MF_GRAYED, 0, &HSTRING::from(problem))?;
         menu.append(MF_SEPARATOR, 0, &HSTRING::new())?;
     }
+
+    let check = if starts_with_windows {
+        MF_CHECKED
+    } else {
+        MF_UNCHECKED
+    };
+
+    let autostart = HSTRING::from("Start with Windows");
+    menu.append(MF_STRING | check, MenuCommand::Autostart.id(), &autostart)?;
 
     let reload = HSTRING::from("Reload config");
     menu.append(MF_STRING, MenuCommand::Reload.id(), &reload)?;

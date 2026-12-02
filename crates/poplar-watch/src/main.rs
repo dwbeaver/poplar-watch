@@ -8,6 +8,7 @@
 )]
 
 mod app;
+mod autostart;
 mod cli;
 mod config_file;
 mod scene;
