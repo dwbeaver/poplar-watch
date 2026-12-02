@@ -1,6 +1,7 @@
-# Copy to config.toml next to poplar-watch.exe. Every key is optional.
-# If the file cannot be parsed, the widget uses the defaults below and says why in the
-# tray icon's tooltip and at the top of its menu. Fix the file, then use "Reload config".
+# config.toml next to PoplarWatch.exe. The tray menu's Position, Update every and Color
+# items write it for you; editing it by hand also works and takes effect at the next start.
+# Every key is optional. If the file cannot be parsed, the widget uses the defaults below
+# and says why in the tray icon's tooltip and at the top of its menu.
 
 anchor = "top-right"        # top-left | top-right | bottom-left | bottom-right
 margin_x = 24.0             # distance from that corner, in DIPs

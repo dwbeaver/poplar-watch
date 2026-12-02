@@ -1,10 +1,12 @@
-//! Finds and reads `config.toml` next to the executable. What the text means is
-//! `poplar_core::config`'s business; this module only gets the text off the disk.
+//! Finds, reads and writes `config.toml` next to the executable. What the text means and
+//! what a menu choice changes in it is `poplar_core`'s business; this module only moves the
+//! text between the disk and those rules.
 
 use std::fmt;
 use std::path::PathBuf;
 
 use poplar_core::config::{Config, ConfigError, FILE_NAME};
+use poplar_core::settings::Choice;
 
 /// Why `config.toml` is not in effect.
 #[derive(Debug)]
@@ -73,12 +75,58 @@ fn try_load() -> Result<Config, LoadError> {
 
 /// The file's text, or `None` when there is no file.
 fn read() -> Result<Option<String>, LoadError> {
-    let exe = std::env::current_exe().map_err(LoadError::Locate)?;
-    let path = exe.with_file_name(FILE_NAME);
+    let path = path()?;
 
     match std::fs::read_to_string(&path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(LoadError::Read { path, source }),
     }
+}
+
+fn path() -> Result<PathBuf, LoadError> {
+    let exe = std::env::current_exe().map_err(LoadError::Locate)?;
+
+    Ok(exe.with_file_name(FILE_NAME))
+}
+
+/// Why a menu choice was not saved to `config.toml`. The choice is in effect regardless.
+#[derive(Debug)]
+pub(crate) enum SaveError {
+    /// The current file could not be found or read, or does not parse; it is left as it is.
+    Load(LoadError),
+    /// The new text could not be written, for example to a read-only folder or file.
+    Write(std::io::Error),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Load(problem) => write!(f, "setting not saved: {problem}"),
+            Self::Write(source) => write!(f, "cannot save {FILE_NAME}: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Load(problem) => Some(problem),
+            Self::Write(source) => Some(source),
+        }
+    }
+}
+
+/// Saves `choice` to `config.toml`, creating the file if there is none. Only the keys the
+/// choice sets change; everything else in the file stays as written.
+pub(crate) fn save(choice: Choice) -> Result<(), SaveError> {
+    let current = read().map_err(SaveError::Load)?.unwrap_or_default();
+
+    let text = choice
+        .saved_text(&current)
+        .map_err(|problem| SaveError::Load(LoadError::Parse(problem)))?;
+
+    let path = path().map_err(SaveError::Load)?;
+
+    std::fs::write(path, text).map_err(SaveError::Write)
 }

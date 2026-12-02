@@ -16,6 +16,7 @@ use poplar_core::layout::{dips_to_px, place};
 use poplar_core::mascot::state::Mascot;
 use poplar_core::metrics::Metrics;
 use poplar_core::product::DISPLAY_NAME;
+use poplar_core::settings::Choice;
 use poplar_win32::process::{self, SingleInstance};
 use poplar_win32::window::{self, Event, MenuCommand, Timer, Window};
 use poplar_win32::{counters, dpi, Error};
@@ -69,7 +70,8 @@ struct App {
     scene: Scene,
     window: Window,
     config: Config,
-    /// Why `config.toml` is not in effect, shown in the tray.
+    /// Why `config.toml` is not in effect or a setting was not saved to it, shown in the
+    /// tray.
     config_problem: Option<String>,
     /// The latest failure while running, shown in the tray.
     runtime_problem: Option<String>,
@@ -142,7 +144,7 @@ impl App {
 
                 Ok(())
             }
-            Event::Menu(MenuCommand::Reload) => self.reload(),
+            Event::Menu(MenuCommand::Setting(choice)) => self.choose(choice),
             Event::Menu(MenuCommand::Exit) => return Flow::Exit,
             Event::DisplayChanged => self.relayout(),
             Event::TaskbarCreated => self.window.show_tray_icon(),
@@ -201,13 +203,17 @@ impl App {
         });
 
         self.window
-            .show_tray_menu(self.problem(), starts_with_windows)
+            .show_tray_menu(self.problem(), &self.config, starts_with_windows)
     }
 
-    fn reload(&mut self) -> Result<(), Error> {
-        let Loaded { config, problem } = config_file::load();
-        self.config = config;
-        self.config_problem = problem.map(|problem| problem.to_string());
+    /// Puts a settings menu choice into effect and saves it for the next launch. A failed
+    /// save is shown in the tray, and the choice stays in effect for this run regardless.
+    fn choose(&mut self, choice: Choice) -> Result<(), Error> {
+        choice.apply(&mut self.config);
+
+        self.config_problem = config_file::save(choice)
+            .err()
+            .map(|problem| problem.to_string());
         self.refresh_tooltip();
 
         self.scene.set_theme(self.config.theme)?;

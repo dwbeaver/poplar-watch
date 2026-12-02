@@ -1,6 +1,7 @@
 //! The notification-area icon and its right-click menu. Only `Window` uses this module: the
 //! window owns its icon, so the icon can never outlive the window it reports to.
 
+use std::ops::RangeInclusive;
 use std::ptr;
 
 use windows::core::{HSTRING, PCWSTR};
@@ -12,14 +13,16 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, NOTIFY_ICON_MESSAGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, LoadImageW, PostMessageW,
-    SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IMAGE_ICON, LR_DEFAULTCOLOR,
-    MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXSMICON,
-    TPM_RIGHTBUTTON, WM_NULL,
+    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IMAGE_ICON,
+    LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, SM_CXSMICON, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 use crate::window::{MenuCommand, WM_TRAY};
 use crate::{dpi, os, struct_size, Error};
+use poplar_core::config::Config;
+use poplar_core::settings::{Choice, Group};
 
 /// Identifies this icon among the window's icons; there is only one.
 const ICON_ID: u32 = 1;
@@ -156,14 +159,17 @@ fn notify(
 }
 
 /// Shows the menu at the cursor and returns once it closes. The chosen command is posted to
-/// `hwnd` as `WM_COMMAND`. `problem`, when given, heads the menu as a disabled line, and
+/// `hwnd` as `WM_COMMAND`. `problem`, when given, heads the menu as a disabled line;
+/// `settings` puts the radio mark on the matching item of each settings submenu, and
 /// `starts_with_windows` sets the check mark of that item.
 ///
+/// The menu is built here and destroyed before returning, so nothing is kept between clicks.
 /// Runs a modal message loop: the window procedure keeps running meanwhile, which is safe
 /// because it only queues events.
 pub(super) fn show_menu(
     hwnd: HWND,
     problem: Option<&str>,
+    settings: &Config,
     starts_with_windows: bool,
 ) -> Result<(), Error> {
     let menu = PopupMenu::new()?;
@@ -173,6 +179,12 @@ pub(super) fn show_menu(
         menu.append(MF_SEPARATOR, 0, &HSTRING::new())?;
     }
 
+    for group in Group::ALL {
+        menu.append_submenu(settings_submenu(group, settings)?, group.label())?;
+    }
+
+    menu.append(MF_SEPARATOR, 0, &HSTRING::new())?;
+
     let check = if starts_with_windows {
         MF_CHECKED
     } else {
@@ -181,9 +193,6 @@ pub(super) fn show_menu(
 
     let autostart = HSTRING::from("Start with Windows");
     menu.append(MF_STRING | check, MenuCommand::Autostart.id(), &autostart)?;
-
-    let reload = HSTRING::from("Reload config");
-    menu.append(MF_STRING, MenuCommand::Reload.id(), &reload)?;
     menu.append(MF_STRING, MenuCommand::Exit.id(), &HSTRING::from("Exit"))?;
 
     let mut cursor = POINT::default();
@@ -211,6 +220,28 @@ pub(super) fn show_menu(
     unsafe { PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0)) }.map_err(os("PostMessageW"))
 }
 
+/// The submenu of `group`, with the radio mark on the item `settings` matches. A value set
+/// by hand that no item offers leaves every item unmarked.
+fn settings_submenu(group: Group, settings: &Config) -> Result<PopupMenu, Error> {
+    let submenu = PopupMenu::new()?;
+    let choices = group.choices();
+
+    for &choice in choices {
+        let label = HSTRING::from(choice.label());
+        submenu.append(MF_STRING, MenuCommand::Setting(choice).id(), &label)?;
+    }
+
+    let id = |choice: &Choice| MenuCommand::Setting(*choice).id();
+
+    let current = choices.iter().find(|choice| choice.is_current(settings));
+
+    if let (Some(first), Some(last), Some(current)) = (choices.first(), choices.last(), current) {
+        submenu.check_radio(id(first)..=id(last), id(current))?;
+    }
+
+    Ok(submenu)
+}
+
 /// A popup menu, destroyed on drop.
 struct PopupMenu(HMENU);
 
@@ -232,6 +263,43 @@ impl PopupMenu {
         // SAFETY: the menu is owned by `self` and alive; `text` is null or a NUL-terminated
         // string that outlives the call, and the menu copies it.
         unsafe { AppendMenuW(self.0, flags, usize::from(id), text) }.map_err(os("AppendMenuW"))
+    }
+
+    /// Adds `submenu` as an item labelled `label`. Once added, the submenu belongs to this
+    /// menu and is destroyed with it; if adding fails, it is destroyed on its own.
+    fn append_submenu(&self, submenu: Self, label: &str) -> Result<(), Error> {
+        let label = HSTRING::from(label);
+
+        // With MF_POPUP the item id is the submenu's handle.
+        let handle = submenu.0 .0.addr();
+
+        // SAFETY: both menus are owned and alive; `label` is a NUL-terminated string that
+        // outlives the call, and the menu copies it.
+        unsafe { AppendMenuW(self.0, MF_STRING | MF_POPUP, handle, &label) }
+            .map_err(os("AppendMenuW(MF_POPUP)"))?;
+
+        // The parent now owns the submenu: DestroyMenu on the parent destroys it too.
+        std::mem::forget(submenu);
+
+        Ok(())
+    }
+
+    /// Marks item `checked` with a radio bullet and clears the marks of the other items with
+    /// ids in `range`.
+    fn check_radio(&self, range: RangeInclusive<u16>, checked: u16) -> Result<(), Error> {
+        let (first, last) = range.into_inner();
+
+        // SAFETY: the menu is owned by `self` and alive; the call takes plain values only.
+        unsafe {
+            CheckMenuRadioItem(
+                self.0,
+                u32::from(first),
+                u32::from(last),
+                u32::from(checked),
+                MF_BYCOMMAND.0,
+            )
+        }
+        .map_err(os("CheckMenuRadioItem"))
     }
 }
 

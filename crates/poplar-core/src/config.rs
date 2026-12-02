@@ -38,6 +38,19 @@ pub enum Anchor {
     BottomRight,
 }
 
+impl Anchor {
+    /// The value as `config.toml` spells it.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::TopRight => "top-right",
+            Self::BottomLeft => "bottom-left",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+}
+
 /// The settings in effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
@@ -160,7 +173,128 @@ impl Config {
             },
         })
     }
+
+    /// Every setting as `config.toml` text, which `parse` reads back to the same `Config`.
+    #[must_use]
+    pub fn to_toml(&self) -> String {
+        Key::ALL
+            .into_iter()
+            .map(|key| key.line(self) + "\n")
+            .collect()
+    }
+
+    /// `text` with `keys` set to their values in `self`. Each key's line is rewritten in
+    /// place, so comments and every other key stay as written. Falls back to `to_toml` when
+    /// the result would not read back as `self`, such as for a key written in an unusual form.
+    #[must_use]
+    pub fn update_toml(&self, text: &str, keys: &[Key]) -> String {
+        let mut missing = keys.to_vec();
+        let mut edited = String::with_capacity(text.len() + 64);
+
+        for line in text.lines() {
+            let found = missing.iter().position(|key| key.is_assigned_by(line));
+
+            match found {
+                Some(index) => {
+                    edited.push_str(&missing.remove(index).line(self));
+                    edited.push_str(after_value(line));
+                }
+                None => edited.push_str(line),
+            }
+
+            edited.push('\n');
+        }
+
+        for key in missing {
+            edited.push_str(&key.line(self));
+            edited.push('\n');
+        }
+
+        match Self::parse(&edited) {
+            Ok(read_back) if read_back == *self => edited,
+            Ok(_) | Err(_) => self.to_toml(),
+        }
+    }
 }
+
+/// A key of `config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Anchor,
+    MarginX,
+    MarginY,
+    Interval,
+    Color,
+    OutlineColor,
+}
+
+impl Key {
+    const ALL: [Self; 6] = [
+        Self::Anchor,
+        Self::MarginX,
+        Self::MarginY,
+        Self::Interval,
+        Self::Color,
+        Self::OutlineColor,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Anchor => "anchor",
+            Self::MarginX => "margin_x",
+            Self::MarginY => "margin_y",
+            Self::Interval => "interval_ms",
+            Self::Color => "color",
+            Self::OutlineColor => "outline_color",
+        }
+    }
+
+    /// `name = value` with the value this key has in `config`, without a line break.
+    fn line(self, config: &Config) -> String {
+        let name = self.name();
+
+        match self {
+            Self::Anchor => format!("{name} = \"{}\"", config.anchor.key()),
+            // `Debug` prints the shortest text that reads back as the same `f32`, always with
+            // a fraction or an exponent, so TOML reads it as a float.
+            Self::MarginX => format!("{name} = {:?}", config.margin_x),
+            Self::MarginY => format!("{name} = {:?}", config.margin_y),
+            Self::Interval => format!("{name} = {}", config.interval.as_millis()),
+            Self::Color => format!("{name} = \"{}\"", config.theme.ink),
+            Self::OutlineColor => format!("{name} = \"{}\"", config.theme.outline),
+        }
+    }
+
+    /// Whether `line` assigns this key, such as `key = 1` or `  key=1`.
+    fn is_assigned_by(self, line: &str) -> bool {
+        line.trim_start()
+            .strip_prefix(self.name())
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    }
+}
+
+/// What follows the value on an assignment line: the spacing and comment, if any.
+fn after_value(line: &str) -> &str {
+    let Some((_, value)) = line.split_once('=') else {
+        return "";
+    };
+
+    let value = value.trim_start();
+    let mut chars = value.char_indices();
+
+    let end = match chars.next() {
+        Some((_, quote @ ('"' | '\''))) => chars
+            .find(|&(_, c)| c == quote)
+            .map_or(value.len(), |(at, c)| at + c.len_utf8()),
+        Some(_) => value
+            .find(|c: char| c.is_whitespace() || c == '#')
+            .unwrap_or(value.len()),
+        None => value.len(),
+    };
+
+    value.get(end..).unwrap_or_default()
+}
+
 fn color(key: &'static str, value: Option<&str>, default: Rgb) -> Result<Rgb, ConfigError> {
     let Some(value) = value else {
         return Ok(default);
@@ -261,6 +395,74 @@ mod tests {
             !message.is_empty() && !message.contains('\n'),
             "{message:?}"
         );
+    }
+
+    #[test]
+    fn written_text_reads_back_as_the_same_config() -> Result<(), ConfigError> {
+        let config = Config::parse(
+            "anchor = \"bottom-left\"\nmargin_x = 7.3\nmargin_y = 0.0\ninterval_ms = 3000\n\
+             color = \"#12ab34\"\noutline_color = \"#FEDCBA\"\n",
+        )?;
+
+        assert_eq!(Config::parse(&config.to_toml())?, config);
+        assert_eq!(
+            Config::parse(&Config::default().to_toml())?,
+            Config::default()
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn updating_rewrites_only_the_given_keys_and_keeps_the_rest_as_written(
+    ) -> Result<(), ConfigError> {
+        let text = "# my widget\nanchor = \"top-left\"   # corner\nmargin_x = 8\n\n\
+                    color = '#FF0000' # red\n";
+
+        let mut config = Config::parse(text)?;
+        config.anchor = Anchor::BottomRight;
+        config.theme.ink = Rgb::from_hex(0x00_FF_00);
+
+        let updated = config.update_toml(text, &[Key::Anchor, Key::Color]);
+
+        assert_eq!(
+            updated,
+            "# my widget\nanchor = \"bottom-right\"   # corner\nmargin_x = 8\n\n\
+             color = \"#00FF00\" # red\n"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn updating_appends_keys_the_text_does_not_have() -> Result<(), ConfigError> {
+        let text = "margin_y = 40.0";
+
+        let mut config = Config::parse(text)?;
+        config.interval = Duration::from_secs(5);
+
+        let updated = config.update_toml(text, &[Key::Interval]);
+
+        assert_eq!(updated, "margin_y = 40.0\ninterval_ms = 5000\n");
+
+        Ok(())
+    }
+
+    #[test]
+    fn updating_a_key_in_an_unusual_form_falls_back_to_writing_every_key() -> Result<(), ConfigError>
+    {
+        let text = "\"anchor\" = \"top-left\"\nmargin_x = 3.5\n";
+
+        let mut config = Config::parse(text)?;
+        config.anchor = Anchor::BottomLeft;
+
+        let updated = config.update_toml(text, &[Key::Anchor]);
+        let read_back = Config::parse(&updated)?;
+
+        assert_eq!(read_back, config);
+        assert!((read_back.margin_x - 3.5).abs() < f32::EPSILON);
+
+        Ok(())
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The rules of poplar-watch, with no operating system in sight: settings and how they are
-//! parsed, system load arithmetic, the beaver's behaviour and which frame it shows, the
+//! The rules of poplar-watch, with no operating system in sight: settings, how they are
+//! parsed and saved, and what the tray menu offers to change, system load arithmetic, the beaver's behaviour and which frame it shows, the
 //! widget's layout and the HUD's geometry, how coverage becomes inked pixels, and whether
 //! the sign-in start entry points at the running executable.
 //!
@@ -18,4 +18,5 @@ pub mod mascot;
 pub mod metrics;
 pub mod product;
 pub mod raster;
+pub mod settings;
 pub mod theme;
