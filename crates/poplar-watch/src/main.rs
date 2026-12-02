@@ -11,6 +11,7 @@ mod app;
 mod autostart;
 mod cli;
 mod config_file;
+mod resource;
 mod scene;
 mod snapshot;
 

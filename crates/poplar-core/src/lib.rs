@@ -16,5 +16,6 @@ pub mod hud;
 pub mod layout;
 pub mod mascot;
 pub mod metrics;
+pub mod product;
 pub mod raster;
 pub mod theme;
