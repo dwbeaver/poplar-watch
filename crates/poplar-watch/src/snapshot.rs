@@ -57,7 +57,7 @@ pub(crate) fn render(request: &Snapshot) -> Result<(), Error> {
     let mut scene = Scene::new(request.scale, Theme::default())?;
     scene.draw_hud(&sample(request.cpu), &history(request.cpu))?;
 
-    let mascot = Mascot::posed(request.phase, request.cpu, request.eaten);
+    let mascot = Mascot::posed(request.phase, request.cpu, request.stage, request.mouth);
     scene.draw_mascot(&mascot.frame(request.time))?;
 
     scene.save_png_over(request.background, &request.output)?;

@@ -4,13 +4,14 @@
 //! pixels (an 80 DIP cell at 3x); `SpriteSet` holds them scaled for the current cell size,
 //! which is all the widget keeps in memory.
 
-use crate::raster::{dim_f32, floor_isize, resample, round_isize, Mask};
+use super::state::{Mouth, Pose, Stage};
+use crate::raster::{dim_f32, resample, round_isize, Mask};
 
 include!(concat!(env!("OUT_DIR"), "/sprites.rs"));
 
 /// An alpha mask baked into the executable.
 #[derive(Debug, Clone, Copy)]
-pub struct Baked {
+pub(crate) struct Baked {
     width: usize,
     height: usize,
     alpha: &'static [u8],
@@ -34,6 +35,14 @@ impl Baked {
     }
 }
 
+/// The baked frames of one branch stage.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BakedColumn {
+    closed: Baked,
+    open: Baked,
+    silhouette: Baked,
+}
+
 fn scaled_len(len: usize, factor: f32) -> usize {
     usize::try_from(round_isize((dim_f32(len) * factor).ceil())).unwrap_or(0)
 }
@@ -41,51 +50,40 @@ fn scaled_len(len: usize, factor: f32) -> usize {
 /// A pose of the beaver and its silhouette with every interior hole filled.
 #[derive(Debug)]
 pub(crate) struct Figure {
-    pub art: Mask,
+    pub(crate) art: Mask,
     pub(crate) silhouette: Mask,
 }
 
-/// The held branch: its art, the stem alone, the stem grown by the gap knocked out around it
-/// on the body, and the stem's centre line.
-#[derive(Debug)]
-pub(crate) struct HeldBranch {
-    pub art: Mask,
-    pub(crate) stem: Mask,
-    pub(crate) stem_gap: Mask,
-    /// Centre row of the stem per baked column, in scaled pixels.
-    centre: Vec<f32>,
-    factor: f32,
+impl Figure {
+    fn scaled(art: Baked, silhouette: Baked, factor: f32) -> Self {
+        Self {
+            art: art.scaled(factor),
+            silhouette: silhouette.scaled(factor),
+        }
+    }
 }
 
-impl HeldBranch {
-    /// Row of the stem's centre at column `x`, both in scaled pixels.
-    pub(crate) fn centre_at(&self, x: f32) -> f32 {
-        let column = x / self.factor - 0.5;
-        let left = floor_isize(column);
-        let blend = column - column.floor();
-
-        let at = |index: isize| {
-            let last = self.centre.len().saturating_sub(1);
-            let index = usize::try_from(index).unwrap_or(0).min(last);
-            self.centre.get(index).copied().unwrap_or(0.0)
-        };
-
-        at(left) + (at(left + 1) - at(left)) * blend
-    }
+/// The two eating frames of one branch stage and the silhouette they share.
+#[derive(Debug)]
+struct Column {
+    closed: Mask,
+    open: Mask,
+    silhouette: Mask,
 }
 
 /// Every sprite at one cell size.
 #[derive(Debug)]
 pub struct SpriteSet {
     /// Scaled pixels per baked pixel.
-    pub factor: f32,
-    pub(crate) mouth_closed: Figure,
-    pub(crate) mouth_open: Figure,
-    pub(crate) drowsy: Figure,
-    pub(crate) lying: Figure,
-    pub(crate) asleep: Figure,
-    pub(crate) asleep_inhale: Figure,
-    pub(crate) held: HeldBranch,
+    pub(crate) factor: f32,
+    eating: [Column; Stage::COUNT],
+    gulp: Figure,
+    reach: Figure,
+    lift: Figure,
+    drowsy: Figure,
+    lying: Figure,
+    asleep: Figure,
+    asleep_inhale: Figure,
     pub(crate) resting: Mask,
 }
 
@@ -94,43 +92,49 @@ impl SpriteSet {
     #[must_use]
     pub fn new(cell_px: f32) -> Self {
         let factor = cell_px / BAKED_CELL;
-        let sitting_silhouette = SIT_SILHOUETTE.scaled(factor);
-
-        let figure = |art: Baked, silhouette: &Mask| Figure {
-            art: art.scaled(factor),
-            silhouette: silhouette.clone(),
-        };
-
-        let lying = |art: Baked, silhouette: Baked| Figure {
-            art: art.scaled(factor),
-            silhouette: silhouette.scaled(factor),
-        };
-
-        let (rows, rest) = STEM_CENTRE.as_chunks::<4>();
-        debug_assert!(rest.is_empty(), "build.rs writes whole f32 rows");
-
-        let centre = rows
-            .iter()
-            .map(|&bytes| f32::from_le_bytes(bytes) * factor)
-            .collect();
+        let figure = |art: Baked, silhouette: Baked| Figure::scaled(art, silhouette, factor);
 
         Self {
             factor,
-            mouth_closed: figure(SIT_CLOSED, &sitting_silhouette),
-            mouth_open: figure(SIT_OPEN, &sitting_silhouette),
-            drowsy: figure(DROWSY, &sitting_silhouette),
-            lying: lying(SETTLING, SETTLING_SILHOUETTE),
-            asleep: lying(ASLEEP, ASLEEP_SILHOUETTE),
-            asleep_inhale: lying(ASLEEP_INHALE, ASLEEP_INHALE_SILHOUETTE),
-            held: HeldBranch {
-                art: BRANCH.scaled(factor),
-                stem: STEM.scaled(factor),
-                stem_gap: STEM_GAP.scaled(factor),
-                centre,
-                factor,
-            },
+            eating: EATING.map(|column| Column {
+                closed: column.closed.scaled(factor),
+                open: column.open.scaled(factor),
+                silhouette: column.silhouette.scaled(factor),
+            }),
+            gulp: figure(GULP, GULP_SILHOUETTE),
+            reach: figure(REACH, REACH_SILHOUETTE),
+            lift: figure(LIFT, LIFT_SILHOUETTE),
+            drowsy: figure(DROWSY, DROWSY_SILHOUETTE),
+            lying: figure(SETTLING, SETTLING_SILHOUETTE),
+            asleep: figure(ASLEEP, ASLEEP_SILHOUETTE),
+            asleep_inhale: figure(ASLEEP_INHALE, ASLEEP_INHALE_SILHOUETTE),
             resting: RESTING.scaled(factor),
         }
+    }
+
+    /// The art and the filled silhouette of `pose`.
+    pub(crate) fn of(&self, pose: Pose) -> (&Mask, &Mask) {
+        let figure = match pose {
+            Pose::Eating(stage, mouth) => {
+                let column = &self.eating[stage.index()];
+
+                let art = match mouth {
+                    Mouth::Closed => &column.closed,
+                    Mouth::Open => &column.open,
+                };
+
+                return (art, &column.silhouette);
+            }
+            Pose::Gulp => &self.gulp,
+            Pose::Reach => &self.reach,
+            Pose::Lift => &self.lift,
+            Pose::Drowsy => &self.drowsy,
+            Pose::Lying => &self.lying,
+            Pose::Asleep => &self.asleep,
+            Pose::AsleepInhale => &self.asleep_inhale,
+        };
+
+        (&figure.art, &figure.silhouette)
     }
 }
 
@@ -138,48 +142,56 @@ impl SpriteSet {
 mod tests {
     use super::*;
 
+    fn every_pose() -> Vec<Pose> {
+        let eating = (1..=5)
+            .filter_map(Stage::new)
+            .flat_map(|stage| [Mouth::Closed, Mouth::Open].map(|mouth| Pose::Eating(stage, mouth)));
+
+        eating
+            .chain([
+                Pose::Gulp,
+                Pose::Reach,
+                Pose::Lift,
+                Pose::Drowsy,
+                Pose::Lying,
+                Pose::Asleep,
+                Pose::AsleepInhale,
+            ])
+            .collect()
+    }
+
     #[test]
     fn sprites_scale_to_the_cell_size() {
         let sprites = SpriteSet::new(80.0);
 
-        assert_eq!(sprites.mouth_closed.art.width(), 80);
-        assert_eq!(sprites.mouth_closed.silhouette.height(), 80);
-        assert_eq!(sprites.asleep.art.width(), 80);
+        for pose in every_pose() {
+            let (art, silhouette) = sprites.of(pose);
+
+            assert_eq!(art.width(), 80, "{pose:?}");
+            assert_eq!(silhouette.width(), 80, "{pose:?}");
+        }
     }
 
     #[test]
-    fn silhouette_covers_the_art_and_fills_its_holes() {
+    fn every_silhouette_covers_its_art_and_fills_its_holes() {
         let sprites = SpriteSet::new(240.0);
-        let figure = &sprites.mouth_closed;
-        let art = figure.art.pixels();
-        let silhouette = figure.silhouette.pixels();
 
-        assert!(art.iter().zip(silhouette).all(|(a, s)| s >= a));
+        for pose in every_pose() {
+            let (art, silhouette) = sprites.of(pose);
+            let (art, silhouette) = (art.pixels(), silhouette.pixels());
 
-        let holes = art
-            .iter()
-            .zip(silhouette)
-            .filter(|&(&a, &s)| a < 64 && s > 192)
-            .count();
-        assert!(
-            holes > 200,
-            "eyes, nose and outlines are filled: {holes} pixels"
-        );
-    }
+            assert!(
+                art.iter().zip(silhouette).all(|(a, s)| s >= a),
+                "{pose:?} pokes out of its silhouette"
+            );
 
-    #[test]
-    fn stem_centre_lies_on_the_stem() {
-        let sprites = SpriteSet::new(240.0);
-        let held = &sprites.held;
+            let holes = art
+                .iter()
+                .zip(silhouette)
+                .filter(|&(&a, &s)| a < 64 && s > 192)
+                .count();
 
-        // Bark marks are small holes in the stem, so look a pixel either side of the line.
-        for x in (2..held.art.width() * 3 / 4).step_by(3) {
-            let x = dim_f32(x) + 0.5;
-            let y = held.centre_at(x);
-            let on_stem = [-1.5, 0.0, 1.5]
-                .into_iter()
-                .any(|dy| held.stem.sample(x, y + dy) > 0.5);
-            assert!(on_stem, "stem at column {x}, row {y}");
+            assert!(holes > 200, "{pose:?}: eyes and outlines filled: {holes}");
         }
     }
 }
