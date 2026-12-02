@@ -9,6 +9,7 @@ mod hud;
 use std::path::Path;
 
 use self::hud::Hud;
+use poplar_core::hud::{HudLayout, BLOCK_WIDTH};
 use poplar_core::layout::Layout;
 use poplar_core::mascot::animation::Letter;
 use poplar_core::mascot::compose::{compose, extent, Canvas, Placement};
@@ -54,12 +55,13 @@ pub(crate) struct Scene {
 
 impl Scene {
     pub(crate) fn new(scale: f32, theme: Theme) -> Result<Self, Error> {
-        let layout = Layout::new(scale, extent());
+        let hud = HudLayout::new();
+        let layout = Layout::new(scale, extent(), (BLOCK_WIDTH, hud.height));
         let (width, height) = (layout.width, layout.height);
 
         Ok(Self {
             surface: Surface::new(width, height, scale)?,
-            hud: Hud::new()?,
+            hud: Hud::new(hud)?,
             letter_font: Font::new(Face::Bold, LETTER_EM)?,
             letter_brush: SolidBrush::new()?,
             sprites: SpriteSet::new(CELL_DIP * scale),
@@ -150,13 +152,11 @@ impl Scene {
             let zoom = letter.height * CELL_DIP / LETTER_CAP_HEIGHT / LETTER_EM;
             self.letter_brush.set_opacity(letter.opacity)?;
 
-            self.surface.graphics().text_zoomed(
-                &self.letter_font,
-                &self.letter_brush,
-                position,
-                zoom,
-                format_args!("{}", letter.glyph),
-            )?;
+            let (font, brush) = (&self.letter_font, &self.letter_brush);
+
+            self.surface.graphics().zoomed(position, zoom, |graphics| {
+                graphics.text(font, brush, (0.0, 0.0), format_args!("{}", letter.glyph))
+            })?;
         }
 
         Ok(())

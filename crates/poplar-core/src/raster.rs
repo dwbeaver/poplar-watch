@@ -1,5 +1,5 @@
 //! Single-channel 8-bit coverage masks and the raster operations the widget needs on them:
-//! area resampling, bilinear sampling and a square max filter.
+//! area resampling and growing coverage with a round neighbourhood.
 //!
 //! `build.rs` compiles this file too, so it depends on nothing else in the crate.
 
@@ -85,26 +85,6 @@ impl Mask {
             let to = y * self.width + first_x;
             self.pixels[to..to + len].copy_from_slice(&line[src_x..src_x + len]);
         }
-    }
-
-    /// Bilinear coverage in 0.0..=1.0 at a point in pixel units, where pixel `(i, j)` covers
-    /// `i..i + 1` by `j..j + 1`. Outside the mask counts as transparent.
-    #[must_use]
-    pub fn sample(&self, x: f32, y: f32) -> f32 {
-        let fx = x - 0.5;
-        let fy = y - 0.5;
-        let left = fx.floor();
-        let top = fy.floor();
-        let tx = fx - left;
-        let ty = fy - top;
-        let left = floor_isize(left);
-        let top = floor_isize(top);
-
-        let at = |dx: isize, dy: isize| f32::from(self.get(left + dx, top + dy));
-        let upper = at(0, 0) + (at(1, 0) - at(0, 0)) * tx;
-        let lower = at(0, 1) + (at(1, 1) - at(0, 1)) * tx;
-
-        (upper + (lower - upper) * ty) / 255.0
     }
 }
 
@@ -414,15 +394,6 @@ mod tests {
         let out = resample(src.pixels(), 2, (0.5, 0.0), 1.0, 1, 1);
 
         assert_eq!(out.pixels(), &[128]);
-    }
-
-    #[test]
-    fn bilinear_sample_blends_between_pixel_centres() {
-        let src = mask(2, &[&[0, 255]]);
-
-        assert!((src.sample(1.0, 0.5) - 0.5).abs() < 1e-6);
-        assert!((src.sample(1.5, 0.5) - 1.0).abs() < 1e-6);
-        assert!(src.sample(-3.0, 0.5).abs() < 1e-6);
     }
 
     #[test]

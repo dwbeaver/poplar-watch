@@ -10,20 +10,21 @@ use std::sync::OnceLock;
 
 use windows::core::{w, GUID, HSTRING, PCWSTR};
 use windows::Win32::Graphics::GdiPlus::{
-    FlushIntentionSync, FontStyle, FontStyleBold, FontStyleRegular, GdipCloneStringFormat,
-    GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreatePen1,
-    GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics,
-    GdipDeletePen, GdipDeleteStringFormat, GdipDisposeImage, GdipDrawLines, GdipDrawString,
+    CombineModeReplace, FillModeAlternate, FlushIntentionSync, FontStyle, FontStyleBold,
+    FontStyleRegular, GdipCloneStringFormat, GdipCreateBitmapFromScan0, GdipCreateFont,
+    GdipCreateFontFamilyFromName, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
+    GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics, GdipDeletePen,
+    GdipDeleteStringFormat, GdipDisposeImage, GdipDrawArc, GdipDrawBezier, GdipDrawEllipse,
+    GdipDrawLines, GdipDrawPolygon, GdipDrawString, GdipFillEllipse, GdipFillPolygon,
     GdipFillRectangle, GdipFlush, GdipGetCellAscent, GdipGetEmHeight, GdipGetImageGraphicsContext,
-    GdipResetWorldTransform, GdipSaveImageToFile, GdipScaleWorldTransform, GdipSetPenEndCap,
-    GdipSetPenLineJoin, GdipSetPenStartCap, GdipSetSmoothingMode, GdipSetSolidFillColor,
-    GdipSetStringFormatAlign, GdipSetStringFormatFlags, GdipSetTextRenderingHint,
-    GdipStringFormatGetGenericTypographic, GdipTranslateWorldTransform, GdiplusStartup,
-    GdiplusStartupInput, GpBitmap, GpFont, GpFontFamily, GpGraphics, GpImage, GpPen, GpSolidFill,
-    GpStringFormat, LineCapRound, LineJoinRound, MatrixOrderAppend, MatrixOrderPrepend, PointF,
-    RectF, SmoothingModeAntiAlias, Status, StringAlignment, StringAlignmentFar,
-    StringAlignmentNear, StringFormatFlagsNoClip, StringFormatFlagsNoWrap,
-    TextRenderingHintAntiAlias, UnitPixel, UnitWorld,
+    GdipMeasureString, GdipResetClip, GdipResetWorldTransform, GdipSaveImageToFile,
+    GdipScaleWorldTransform, GdipSetClipRect, GdipSetPenEndCap, GdipSetPenLineJoin,
+    GdipSetPenStartCap, GdipSetSmoothingMode, GdipSetSolidFillColor, GdipSetStringFormatFlags,
+    GdipSetTextRenderingHint, GdipStringFormatGetGenericTypographic, GdipTranslateWorldTransform,
+    GdiplusStartup, GdiplusStartupInput, GpBitmap, GpFont, GpFontFamily, GpGraphics, GpImage,
+    GpPen, GpSolidFill, GpStringFormat, LineCapRound, LineJoinRound, MatrixOrderAppend,
+    MatrixOrderPrepend, PointF, RectF, SmoothingModeAntiAlias, Status, StringFormatFlagsNoClip,
+    StringFormatFlagsNoWrap, TextRenderingHintAntiAlias, UnitPixel, UnitWorld,
 };
 
 use crate::Error;
@@ -173,22 +174,12 @@ impl Drop for Bitmap {
     }
 }
 
-/// Horizontal alignment of text relative to its anchor point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Align {
-    /// The anchor is the left edge of the text.
-    Left,
-    /// The anchor is the right edge of the text.
-    Right,
-}
-
 /// Draws into one bitmap, in DIPs: the device scale is applied by the world transform.
 #[derive(Debug)]
 pub struct Graphics {
     raw: NonNull<GpGraphics>,
     scale: f32,
-    left: StringFormat,
-    right: StringFormat,
+    format: StringFormat,
     points: [PointF; MAX_POINTS],
 }
 
@@ -205,8 +196,7 @@ impl Graphics {
         let graphics = Self {
             raw: created("GdipGetImageGraphicsContext", raw)?,
             scale,
-            left: StringFormat::new(StringAlignmentNear)?,
-            right: StringFormat::new(StringAlignmentFar)?,
+            format: StringFormat::new()?,
             points: [PointF::default(); MAX_POINTS],
         };
 
@@ -225,6 +215,12 @@ impl Graphics {
         graphics.reset_transform()?;
 
         Ok(graphics)
+    }
+
+    /// Pixels per DIP.
+    #[must_use]
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     /// Completes all pending drawing so the pixels can be read.
@@ -252,7 +248,7 @@ impl Graphics {
         check("GdipScaleWorldTransform", status)
     }
 
-    /// Draws one line of text with its baseline at `baseline` and its `align` edge at `x`.
+    /// Draws one line of text with its baseline at `baseline` and its left edge at `x`.
     ///
     /// # Errors
     ///
@@ -261,31 +257,14 @@ impl Graphics {
         &mut self,
         font: &Font,
         brush: &SolidBrush,
-        align: Align,
         (x, baseline): (f32, f32),
         text: fmt::Arguments<'_>,
     ) -> Result<(), Error> {
-        let top = baseline - font.ascent;
-
-        let (layout, format) = match align {
-            Align::Left => (
-                RectF {
-                    X: x,
-                    Y: top,
-                    Width: TEXT_BOX,
-                    Height: TEXT_BOX,
-                },
-                &self.left,
-            ),
-            Align::Right => (
-                RectF {
-                    X: x - TEXT_BOX,
-                    Y: top,
-                    Width: TEXT_BOX,
-                    Height: TEXT_BOX,
-                },
-                &self.right,
-            ),
+        let layout = RectF {
+            X: x,
+            Y: baseline - font.ascent,
+            Width: TEXT_BOX,
+            Height: TEXT_BOX,
         };
 
         // Text longer than the buffer is cut, which `Utf16Line` does without failing; only a
@@ -303,7 +282,7 @@ impl Graphics {
                 line.len(),
                 font.raw.as_ptr(),
                 &raw const layout,
-                format.raw.as_ptr(),
+                self.format.raw.as_ptr(),
                 brush.raw.as_ptr().cast(),
             )
         };
@@ -311,26 +290,63 @@ impl Graphics {
         check("GdipDrawString", status)
     }
 
-    /// Like `text` with left alignment, but magnified by `zoom` around the baseline origin,
-    /// so one font serves every size of a smoothly growing glyph.
+    /// Width of `text` in `font`, in DIPs.
     ///
     /// # Errors
     ///
     /// Returns the [`Error`] of the GDI+ call that failed.
-    pub fn text_zoomed(
+    pub fn measure(&mut self, font: &Font, text: fmt::Arguments<'_>) -> Result<f32, Error> {
+        let mut line = Utf16Line::default();
+        line.write_fmt(text).map_err(|fmt::Error| Error::Format)?;
+
+        let layout = RectF {
+            X: 0.0,
+            Y: 0.0,
+            Width: TEXT_BOX,
+            Height: TEXT_BOX,
+        };
+
+        let mut bounds = RectF::default();
+
+        // SAFETY: the graphics, font and format are non-null objects owned by their values and
+        // freed only in `Drop`; `line` holds `len` UTF-16 units and GDI+ reads exactly that
+        // many; `layout` is only read and `bounds` is a local out value. The two optional
+        // counts may be null.
+        let status = unsafe {
+            GdipMeasureString(
+                self.raw.as_ptr(),
+                PCWSTR(line.units.as_ptr()),
+                line.len(),
+                font.raw.as_ptr(),
+                &raw const layout,
+                self.format.raw.as_ptr(),
+                &raw mut bounds,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+
+        check("GdipMeasureString", status)?;
+
+        Ok(bounds.Width)
+    }
+
+    /// Runs `draw` with the drawing moved to `origin` and magnified by `zoom` around it, so
+    /// shapes defined on their own grid, or one font at every size, can be drawn in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the GDI+ call that failed, or what `draw` returned.
+    pub fn zoomed(
         &mut self,
-        font: &Font,
-        brush: &SolidBrush,
-        (x, baseline): (f32, f32),
+        (x, y): (f32, f32),
         zoom: f32,
-        text: fmt::Arguments<'_>,
+        draw: impl FnOnce(&mut Self) -> Result<(), Error>,
     ) -> Result<(), Error> {
         // SAFETY: `self.raw` is a non-null GDI+ object this value owns and frees only in `Drop`,
         // so it is alive; the call takes it and plain values only.
-        let status = unsafe {
-            GdipTranslateWorldTransform(self.raw.as_ptr(), x, baseline, MatrixOrderPrepend)
-        };
-
+        let status =
+            unsafe { GdipTranslateWorldTransform(self.raw.as_ptr(), x, y, MatrixOrderPrepend) };
         check("GdipTranslateWorldTransform", status)?;
 
         // SAFETY: `self.raw` is a non-null GDI+ object this value owns and frees only in `Drop`,
@@ -339,10 +355,50 @@ impl Graphics {
             unsafe { GdipScaleWorldTransform(self.raw.as_ptr(), zoom, zoom, MatrixOrderPrepend) };
         check("GdipScaleWorldTransform", status)?;
 
-        let drawn = self.text(font, brush, Align::Left, (0.0, 0.0), text);
+        let drawn = draw(self);
         self.reset_transform()?;
 
         drawn
+    }
+
+    /// Runs `draw` with drawing confined to a rectangle. The clip edge is not antialiased.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the GDI+ call that failed, or what `draw` returned.
+    pub fn clipped(
+        &mut self,
+        (x, y): (f32, f32),
+        (width, height): (f32, f32),
+        draw: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        // SAFETY: `self.raw` is a non-null GDI+ object this value owns and frees only in `Drop`,
+        // so it is alive; the call takes it and plain values only.
+        let status =
+            unsafe { GdipSetClipRect(self.raw.as_ptr(), x, y, width, height, CombineModeReplace) };
+        check("GdipSetClipRect", status)?;
+
+        let drawn = draw(self);
+
+        // SAFETY: `self.raw` is a non-null GDI+ object this value owns and frees only in `Drop`,
+        // so it is alive; the call takes it only.
+        let status = unsafe { GdipResetClip(self.raw.as_ptr()) };
+        check("GdipResetClip", status)?;
+
+        drawn
+    }
+
+    /// Copies `points` into the fixed point buffer and returns how many were taken. Points
+    /// past `MAX_POINTS` are dropped.
+    fn load_points(&mut self, points: impl IntoIterator<Item = (f32, f32)>) -> i32 {
+        let mut count = 0;
+
+        for (slot, (x, y)) in self.points.iter_mut().zip(points) {
+            *slot = PointF { X: x, Y: y };
+            count += 1;
+        }
+
+        count
     }
 
     /// Draws connected line segments through `points`. Points past `MAX_POINTS` are dropped.
@@ -355,12 +411,7 @@ impl Graphics {
         pen: &Pen,
         points: impl IntoIterator<Item = (f32, f32)>,
     ) -> Result<(), Error> {
-        let mut count = 0;
-
-        for (slot, (x, y)) in self.points.iter_mut().zip(points) {
-            *slot = PointF { X: x, Y: y };
-            count += 1;
-        }
+        let count = self.load_points(points);
 
         // SAFETY: `self.raw` and `pen.raw` are non-null objects owned by their values and freed
         // only in `Drop`; `self.points` is an initialised array and GDI+ reads its first `count`.
@@ -374,6 +425,170 @@ impl Graphics {
         };
 
         check("GdipDrawLines", status)
+    }
+
+    /// Draws the outline of the polygon through `points`, closed back to the first.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the GDI+ call that failed.
+    pub fn polygon(
+        &mut self,
+        pen: &Pen,
+        points: impl IntoIterator<Item = (f32, f32)>,
+    ) -> Result<(), Error> {
+        let count = self.load_points(points);
+
+        // SAFETY: `self.raw` and `pen.raw` are non-null objects owned by their values and freed
+        // only in `Drop`; `self.points` is an initialised array and GDI+ reads its first `count`.
+        let status = unsafe {
+            GdipDrawPolygon(
+                self.raw.as_ptr(),
+                pen.raw.as_ptr(),
+                self.points.as_ptr(),
+                count,
+            )
+        };
+
+        check("GdipDrawPolygon", status)
+    }
+
+    /// Fills the polygon through `points`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the GDI+ call that failed.
+    pub fn fill_polygon(
+        &mut self,
+        brush: &SolidBrush,
+        points: impl IntoIterator<Item = (f32, f32)>,
+    ) -> Result<(), Error> {
+        let count = self.load_points(points);
+
+        // SAFETY: `self.raw` and `brush.raw` are non-null objects owned by their values and
+        // freed only in `Drop`; `self.points` is an initialised array and GDI+ reads its first
+        // `count`.
+        let status = unsafe {
+            GdipFillPolygon(
+                self.raw.as_ptr(),
+                brush.raw.as_ptr().cast(),
+                self.points.as_ptr(),
+                count,
+                FillModeAlternate,
+            )
+        };
+
+        check("GdipFillPolygon", status)
+    }
+
+    /// Draws part of a circle from `start` through `sweep` degrees, clockwise from the
+    /// positive x axis.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the GDI+ call that failed.
+    pub fn arc(
+        &mut self,
+        pen: &Pen,
+        (x, y): (f32, f32),
+        radius: f32,
+        (start, sweep): (f32, f32),
+    ) -> Result<(), Error> {
+        let side = 2.0 * radius;
+
+        // SAFETY: `self.raw` and `pen.raw` are non-null objects owned by their values and freed
+        // only in `Drop`; the rest are plain values.
+        let status = unsafe {
+            GdipDrawArc(
+                self.raw.as_ptr(),
+                pen.raw.as_ptr(),
+                x - radius,
+                y - radius,
+                side,
+                side,
+                start,
+                sweep,
+            )
+        };
+
+        check("GdipDrawArc", status)
+    }
+
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the GDI+ call that failed.
+    pub fn circle(&mut self, pen: &Pen, (x, y): (f32, f32), radius: f32) -> Result<(), Error> {
+        let side = 2.0 * radius;
+
+        // SAFETY: `self.raw` and `pen.raw` are non-null objects owned by their values and freed
+        // only in `Drop`; the rest are plain values.
+        let status = unsafe {
+            GdipDrawEllipse(
+                self.raw.as_ptr(),
+                pen.raw.as_ptr(),
+                x - radius,
+                y - radius,
+                side,
+                side,
+            )
+        };
+
+        check("GdipDrawEllipse", status)
+    }
+
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the GDI+ call that failed.
+    pub fn fill_circle(
+        &mut self,
+        brush: &SolidBrush,
+        (x, y): (f32, f32),
+        radius: f32,
+    ) -> Result<(), Error> {
+        let side = 2.0 * radius;
+
+        // SAFETY: `self.raw` and `brush.raw` are non-null objects owned by their values and
+        // freed only in `Drop`; the rest are plain values.
+        let status = unsafe {
+            GdipFillEllipse(
+                self.raw.as_ptr(),
+                brush.raw.as_ptr().cast(),
+                x - radius,
+                y - radius,
+                side,
+                side,
+            )
+        };
+
+        check("GdipFillEllipse", status)
+    }
+
+    /// Draws a cubic Bézier curve: start, two control points, end.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the GDI+ call that failed.
+    pub fn bezier(&mut self, pen: &Pen, points: [(f32, f32); 4]) -> Result<(), Error> {
+        let [(x1, y1), (x2, y2), (x3, y3), (x4, y4)] = points;
+
+        // SAFETY: `self.raw` and `pen.raw` are non-null objects owned by their values and freed
+        // only in `Drop`; the rest are plain values.
+        let status = unsafe {
+            GdipDrawBezier(
+                self.raw.as_ptr(),
+                pen.raw.as_ptr(),
+                x1,
+                y1,
+                x2,
+                y2,
+                x3,
+                y3,
+                x4,
+                y4,
+            )
+        };
+
+        check("GdipDrawBezier", status)
     }
 
     /// # Errors
@@ -447,14 +662,15 @@ impl fmt::Write for Utf16Line {
     }
 }
 
-/// Typographic string format: no padding around the text, no wrapping, no clipping.
+/// Typographic string format: left-aligned, no padding around the text, no wrapping, no
+/// clipping.
 #[derive(Debug)]
 struct StringFormat {
     raw: NonNull<GpStringFormat>,
 }
 
 impl StringFormat {
-    fn new(align: StringAlignment) -> Result<Self, Error> {
+    fn new() -> Result<Self, Error> {
         start()?;
 
         let mut generic = ptr::null_mut();
@@ -474,11 +690,6 @@ impl StringFormat {
         let format = Self {
             raw: created("GdipCloneStringFormat", raw)?,
         };
-
-        // SAFETY: `format.raw` is a non-null GDI+ object this value owns and frees only in `Drop`,
-        // so it is alive; the call takes it and plain values only.
-        let status = unsafe { GdipSetStringFormatAlign(format.raw.as_ptr(), align) };
-        check("GdipSetStringFormatAlign", status)?;
 
         let flags = StringFormatFlagsNoWrap.0 | StringFormatFlagsNoClip.0;
 
@@ -503,7 +714,6 @@ impl Drop for StringFormat {
 /// The faces of Segoe UI the widget uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Face {
-    Regular,
     Semibold,
     Bold,
 }
@@ -552,7 +762,6 @@ impl Font {
     /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn new(face: Face, em: f32) -> Result<Self, Error> {
         let (family, style): (FontFamily, FontStyle) = match face {
-            Face::Regular => (FontFamily::named(w!("Segoe UI"))?, FontStyleRegular),
             // GDI+ exposes the semibold weight only as a family of its own. It ships with
             // every supported Windows; if it is missing, creating the font fails and says so.
             Face::Semibold => (

@@ -17,7 +17,11 @@ pub(crate) const CALM_SAMPLES: u32 = 5;
 /// hovers around the sleep threshold does not wake it every few seconds.
 pub(crate) const WAKE_AT: f32 = 8.0;
 
-/// How long each passing phase lasts.
+/// How long each passing phase lasts. Gulp, reach and lift are each one held frame, long
+/// enough to read and short enough not to interrupt the eating for long.
+pub(crate) const GULP_FOR: Duration = Duration::from_millis(300);
+pub(crate) const REACH_FOR: Duration = Duration::from_millis(300);
+pub(crate) const LIFT_FOR: Duration = Duration::from_millis(300);
 pub(crate) const DROWSY_FOR: Duration = Duration::from_millis(1000);
 pub(crate) const SETTLING_FOR: Duration = Duration::from_millis(500);
 pub(crate) const WAKING_FOR: Duration = Duration::from_millis(400);
@@ -36,12 +40,9 @@ pub(crate) const SLEEP_FRAME: Duration = Duration::from_millis(250);
 const SLOWEST_CHEW: f32 = 2.0;
 const FASTEST_CHEW: f32 = 10.0;
 
-/// Branch eaten per second, in cells: a base rate plus a share per percent of load.
-const BITE_BASE: f32 = 0.0074;
-const BITE_PER_PERCENT: f32 = 0.0017;
-
-/// A new branch appears once less than this much of the held one is left, in cells.
-const SHORTEST_BRANCH: f32 = 0.28;
+/// Mouth toggles (six chews) before the branch in hand is drawn one stage shorter. With
+/// `SLOWEST_CHEW` a branch lasts 30 s at idle and 6 s at full load.
+pub(crate) const TOGGLES_PER_STAGE: f32 = 12.0;
 
 /// The sleep letters, in cells, against progress `p` (0.0..1.0) through one rise. Each letter
 /// grows from `LETTER_HEIGHT` by `LETTER_GROWTH`; starts `LETTER_LEFT` from the cell's left
@@ -64,27 +65,12 @@ const LETTER_CAPITAL_FROM: f32 = 0.34;
 /// Shapes the fade: below 1 a letter stays near full opacity for longer mid-rise.
 const LETTER_FADE_EXPONENT: f32 = 0.8;
 
-/// Visible length of a whole held branch, in cells.
-pub(crate) fn branch_length() -> f32 {
-    sprites::BRANCH_LENGTH / sprites::BAKED_CELL
-}
-
 /// Mouth toggles per second: linear from `SLOWEST_CHEW` at `CALM_BELOW` to `FASTEST_CHEW`
 /// at 100%.
 pub(crate) fn chew_rate(cpu: Percent) -> f32 {
     let busy = ((cpu.value() - CALM_BELOW) / (100.0 - CALM_BELOW)).clamp(0.0, 1.0);
 
     SLOWEST_CHEW + (FASTEST_CHEW - SLOWEST_CHEW) * busy
-}
-
-/// Fraction of a whole branch eaten per second.
-pub(crate) fn bite_speed(cpu: Percent) -> f32 {
-    (BITE_BASE + BITE_PER_PERCENT * cpu.value()) / branch_length()
-}
-
-/// Whether so little of the branch is left that a fresh one should replace it.
-pub(crate) fn branch_spent(eaten: f32) -> bool {
-    (1.0 - eaten) * branch_length() < SHORTEST_BRANCH
 }
 
 /// Whether the sleeping beaver is breathing in, `asleep_for` seconds after falling asleep.
@@ -146,26 +132,6 @@ mod tests {
         assert!((chew_rate(Percent::new(5.0)) - 2.0).abs() < 1e-5);
         assert!((chew_rate(Percent::new(52.5)) - 6.0).abs() < 1e-5);
         assert!((chew_rate(Percent::new(100.0)) - 10.0).abs() < 1e-5);
-    }
-
-    #[test]
-    fn eating_goes_on_at_idle_and_speeds_up_in_step_with_load() {
-        let speed = |cpu: f32| bite_speed(Percent::new(cpu));
-
-        assert!(speed(0.0) > 0.0, "an idle beaver still nibbles");
-        assert!(
-            speed(100.0) > 10.0 * speed(0.0),
-            "full load eats far faster"
-        );
-
-        assert!((speed(100.0) - speed(50.0) - (speed(50.0) - speed(0.0))).abs() < 1e-6);
-    }
-
-    #[test]
-    fn branch_is_replaced_below_a_little_over_half() {
-        assert!(!branch_spent(0.0));
-        assert!(!branch_spent(0.45));
-        assert!(branch_spent(0.50));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use poplar_core::mascot::state::Phase;
+use poplar_core::mascot::state::{Mouth, Phase, Stage};
 use poplar_core::metrics::Percent;
 use poplar_core::theme::Rgb;
 
@@ -27,8 +27,9 @@ pub(crate) struct Snapshot {
     pub(crate) phase: Phase,
     /// The animation clock.
     pub(crate) time: Duration,
-    /// Fraction of the held branch already eaten.
-    pub(crate) eaten: f32,
+    /// How far the held branch is eaten, while eating.
+    pub(crate) stage: Stage,
+    pub(crate) mouth: Mouth,
     pub(crate) background: Rgb,
     /// Pixels per DIP.
     pub(crate) scale: f32,
@@ -54,8 +55,9 @@ impl fmt::Display for ArgsError {
             Self::Unknown(argument) => write!(f, "unknown argument: {argument}"),
             Self::NoSnapshot => f.write_str(
                 "usage: poplar-watch [--snapshot <out.png> [--cpu <0-100>] \
-                 [--state eating|drowsy|settling|sleeping|waking] [--time <seconds>] \
-                 [--eaten <0.0-1.0>] [--background <hex>] [--scale <factor>]]",
+                 [--state eating|gulp|reach|lift|drowsy|settling|sleeping|waking] \
+                 [--time <seconds>] [--stage <1-5>] [--mouth closed|open] \
+                 [--background <hex>] [--scale <factor>]]",
             ),
         }
     }
@@ -83,18 +85,20 @@ enum Flag {
     Cpu,
     State,
     Time,
-    Eaten,
+    Stage,
+    Mouth,
     Background,
     Scale,
 }
 
 impl Flag {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Snapshot,
         Self::Cpu,
         Self::State,
         Self::Time,
-        Self::Eaten,
+        Self::Stage,
+        Self::Mouth,
         Self::Background,
         Self::Scale,
     ];
@@ -105,7 +109,8 @@ impl Flag {
             Self::Cpu => "--cpu",
             Self::State => "--state",
             Self::Time => "--time",
-            Self::Eaten => "--eaten",
+            Self::Stage => "--stage",
+            Self::Mouth => "--mouth",
             Self::Background => "--background",
             Self::Scale => "--scale",
         }
@@ -129,7 +134,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, Ar
         cpu: Percent::new(DEFAULT_CPU),
         phase: Phase::Eating,
         time: Duration::ZERO,
-        eaten: 0.0,
+        stage: Stage::FIRST,
+        mouth: Mouth::Closed,
         background: DEFAULT_BACKGROUND,
         scale: 1.0,
     };
@@ -160,7 +166,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, Ar
                 let seconds = number(&value, 0.0..=MAX_TIME).ok_or_else(invalid)?;
                 snapshot.time = Duration::from_secs_f32(seconds);
             }
-            Flag::Eaten => snapshot.eaten = number(&value, 0.0..=1.0).ok_or_else(invalid)?,
+            Flag::Stage => {
+                let number = value.parse().ok().and_then(Stage::new);
+                snapshot.stage = number.ok_or_else(invalid)?;
+            }
+            Flag::Mouth => snapshot.mouth = mouth(&value).ok_or_else(invalid)?,
             Flag::Background => snapshot.background = Rgb::parse(&value).ok_or_else(invalid)?,
             Flag::Scale => snapshot.scale = number(&value, 0.5..=MAX_SCALE).ok_or_else(invalid)?,
         }
@@ -172,13 +182,25 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, Ar
         None => Ok(Mode::Widget),
     }
 }
+
 fn number(text: &str, range: std::ops::RangeInclusive<f32>) -> Option<f32> {
     text.parse().ok().filter(|value| range.contains(value))
+}
+
+fn mouth(text: &str) -> Option<Mouth> {
+    match text {
+        "closed" => Some(Mouth::Closed),
+        "open" => Some(Mouth::Open),
+        _ => None,
+    }
 }
 
 fn phase(text: &str) -> Option<Phase> {
     match text {
         "eating" => Some(Phase::Eating),
+        "gulp" => Some(Phase::Gulp),
+        "reach" => Some(Phase::Reach),
+        "lift" => Some(Phase::Lift),
         "drowsy" => Some(Phase::Drowsy),
         "settling" => Some(Phase::Settling),
         "sleeping" => Some(Phase::Sleeping),
@@ -211,8 +233,10 @@ mod tests {
             "sleeping",
             "--time",
             "0.3",
-            "--eaten",
-            "0.6",
+            "--stage",
+            "4",
+            "--mouth",
+            "open",
             "--background",
             "#F3EAD8",
             "--scale",
@@ -227,7 +251,8 @@ mod tests {
         assert!((snapshot.cpu.value() - 90.0).abs() < f32::EPSILON);
         assert_eq!(snapshot.phase, Phase::Sleeping);
         assert!(snapshot.time.abs_diff(Duration::from_millis(300)) < Duration::from_micros(1));
-        assert!((snapshot.eaten - 0.6).abs() < f32::EPSILON);
+        assert_eq!(Some(snapshot.stage), Stage::new(4));
+        assert_eq!(snapshot.mouth, Mouth::Open);
         assert!((snapshot.scale - 2.0).abs() < f32::EPSILON);
         assert_eq!(snapshot.background.red, 0xF3);
 
@@ -245,7 +270,11 @@ mod tests {
             Err(ArgsError::InvalidValue { .. })
         ));
         assert!(matches!(
-            run(&["--snapshot", "a.png", "--eaten", "1.5"]),
+            run(&["--snapshot", "a.png", "--stage", "6"]),
+            Err(ArgsError::InvalidValue { .. })
+        ));
+        assert!(matches!(
+            run(&["--snapshot", "a.png", "--mouth", "ajar"]),
             Err(ArgsError::InvalidValue { .. })
         ));
         assert_eq!(

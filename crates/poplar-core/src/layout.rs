@@ -1,8 +1,8 @@
 //! Where everything goes: the widget's size and regions at a given scale, and where on
 //! screen it sits.
 //!
-//! The mascot cell is on the left, the HUD text block on the right, and the bottom of the
-//! text block is the mascot's ground line.
+//! The mascot cell is on the left and the HUD block on the right, with the cell centred
+//! vertically against the block.
 
 use crate::config::Anchor;
 use crate::mascot::{Extent, CELL_DIP};
@@ -11,12 +11,8 @@ use crate::raster::{round_isize, Region};
 /// Clear border around everything drawn, in DIPs: room for the outline and antialiasing.
 const PAD: f32 = 4.0;
 
-/// Space between the mascot cell and the HUD text block, in DIPs.
-const GAP: f32 = 12.0;
-
-/// Size of the HUD text block, in DIPs. `ui::hud` lays its rows out inside it.
-pub const BLOCK_WIDTH: f32 = 176.0;
-pub(crate) const BLOCK_HEIGHT: f32 = 78.0;
+/// Space between the mascot cell and the HUD block, in DIPs.
+const GAP: f32 = 4.0;
 
 /// A screen rectangle in physical pixels; `right` and `bottom` are exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,24 +35,34 @@ pub struct Layout {
     pub mascot: Region,
     /// Pixels the HUD is drawn in, redrawn on each sample.
     pub hud: Region,
-    /// Top-left corner of the HUD text block, in DIPs.
+    /// Top-left corner of the HUD block, in DIPs, on a whole pixel.
     pub block: (f32, f32),
     /// Left edge of the mascot cell, in DIPs.
     pub cell_left: f32,
-    /// The ground line shared by the mascot and the bottom of the text block, in DIPs.
+    /// The mascot's ground line, in DIPs.
     pub ground: f32,
 }
 
 impl Layout {
-    /// Lays the widget out at `scale` pixels per DIP, leaving room for everything the
-    /// mascot draws around its cell.
+    /// Lays the widget out at `scale` pixels per DIP around a HUD block of `block` DIPs
+    /// (width, height), leaving room for everything the mascot draws around its cell.
     #[must_use]
-    pub fn new(scale: f32, mascot: Extent) -> Self {
+    pub fn new(scale: f32, mascot: Extent, block: (f32, f32)) -> Self {
+        let (block_width, block_height) = block;
+        let centring = (block_height - CELL_DIP) / 2.0;
+
+        // Sleep letters can rise above the cell; the block moves down only if they would
+        // otherwise leave the window.
+        let above_cell = (mascot.above - mascot.ground) * CELL_DIP;
+        let block_top = snap(PAD + (above_cell - centring).max(0.0), scale);
+
         let cell_left = PAD + mascot.left * CELL_DIP;
-        let block_left = cell_left + CELL_DIP + GAP;
-        let ground = PAD + (mascot.above * CELL_DIP).max(BLOCK_HEIGHT);
-        let width = to_px(block_left + BLOCK_WIDTH + PAD, scale);
-        let height = to_px(ground + mascot.below * CELL_DIP + PAD, scale);
+        let block_left = snap(cell_left + CELL_DIP + GAP, scale);
+        let ground = block_top + centring + mascot.ground * CELL_DIP;
+        let bottom = (block_top + block_height).max(ground + mascot.below * CELL_DIP);
+
+        let width = to_px(block_left + block_width + PAD, scale);
+        let height = to_px(bottom + PAD, scale);
         let split = to_px(cell_left + CELL_DIP + GAP / 2.0, scale).min(width);
 
         Self {
@@ -75,7 +81,7 @@ impl Layout {
                 right: width,
                 bottom: height,
             },
-            block: (block_left, ground - BLOCK_HEIGHT),
+            block: (block_left, block_top),
             cell_left,
             ground,
         }
@@ -94,6 +100,12 @@ impl Layout {
 /// Pixels needed to hold `dips` at `scale`, rounded up.
 fn to_px(dips: f32, scale: f32) -> usize {
     usize::try_from(round_isize((dips * scale).ceil())).unwrap_or(0)
+}
+
+/// `dips` moved forward to the next whole pixel at `scale`, so lines drawn at whole-DIP
+/// offsets from it stay sharp at whole-number scales.
+fn snap(dips: f32, scale: f32) -> f32 {
+    (dips * scale).ceil() / scale
 }
 
 /// A distance in DIPs as whole pixels at `scale`.
@@ -132,8 +144,11 @@ mod tests {
         bottom: 1040,
     };
 
+    const BLOCK: (f32, f32) = (176.0, 160.0);
+
     fn extent() -> Extent {
         Extent {
+            ground: 0.92,
             left: 0.35,
             above: 0.97,
             below: 0.08,
@@ -175,7 +190,7 @@ mod tests {
 
     #[test]
     fn mascot_and_hud_regions_split_the_widget_without_overlap() {
-        let layout = Layout::new(1.25, extent());
+        let layout = Layout::new(1.25, extent(), BLOCK);
 
         assert_eq!(layout.mascot.left, 0);
         assert_eq!(layout.mascot.right, layout.hud.left);
@@ -184,25 +199,51 @@ mod tests {
     }
 
     #[test]
-    fn text_block_and_mascot_stand_on_one_ground_line() {
-        let layout = Layout::new(1.0, extent());
+    fn the_cell_is_centred_on_the_block_and_four_dips_from_it() {
+        let layout = Layout::new(1.0, extent(), BLOCK);
+        let cell_top = layout.ground - extent().ground * CELL_DIP;
+        let (block_left, block_top) = layout.block;
 
-        assert!((layout.block.1 + BLOCK_HEIGHT - layout.ground).abs() < 1e-4);
-        assert!(
-            layout.ground >= extent().above * CELL_DIP,
-            "room above for the mascot"
-        );
+        assert!((cell_top + CELL_DIP / 2.0 - (block_top + BLOCK.1 / 2.0)).abs() < 1e-4);
+        assert!((block_left - (layout.cell_left + CELL_DIP) - 4.0).abs() < 1e-4);
+    }
 
-        assert!(
-            layout.block.0 > layout.cell_left + CELL_DIP,
-            "text right of the cell"
-        );
+    #[test]
+    fn letters_reaching_high_above_the_cell_push_everything_down() {
+        let tall = Extent {
+            above: 2.0,
+            ..extent()
+        };
+
+        let layout = Layout::new(1.0, tall, BLOCK);
+
+        assert!(layout.ground - tall.above * CELL_DIP >= PAD - 1e-4);
+        assert!(layout.block.1 > PAD);
+    }
+
+    #[test]
+    fn the_window_holds_the_block_and_the_resting_branch() {
+        let layout = Layout::new(1.0, extent(), BLOCK);
+        let (block_left, block_top) = layout.block;
+
+        assert!(layout.cell_left >= extent().left * CELL_DIP);
+        assert!(f32::from(u16::try_from(layout.width).unwrap_or(0)) >= block_left + BLOCK.0);
+        assert!(f32::from(u16::try_from(layout.height).unwrap_or(0)) >= block_top + BLOCK.1);
+    }
+
+    #[test]
+    fn the_block_starts_on_a_whole_pixel() {
+        let layout = Layout::new(1.25, extent(), BLOCK);
+        let (left, top) = layout.block;
+
+        assert!((left * 1.25 - (left * 1.25).round()).abs() < 1e-3);
+        assert!((top * 1.25 - (top * 1.25).round()).abs() < 1e-3);
     }
 
     #[test]
     fn doubling_the_scale_doubles_the_pixel_size() {
-        let one = Layout::new(1.0, extent());
-        let two = Layout::new(2.0, extent());
+        let one = Layout::new(1.0, extent(), BLOCK);
+        let two = Layout::new(2.0, extent(), BLOCK);
 
         assert!(two.width.abs_diff(one.width * 2) <= 1);
         assert!(two.height.abs_diff(one.height * 2) <= 1);

@@ -83,15 +83,19 @@ impl Theme {
             for x in region.left..region.right {
                 let index = y * width + x;
                 let cover = coverage.pixels()[index];
-                let outline = grown.pixels()[index].max(backing.pixels()[index]);
+                let grown_here = grown.pixels()[index];
+                let backed = backing.pixels()[index];
 
-                if outline == 0 && cover == 0 {
+                if grown_here == 0 && backed == 0 && cover == 0 {
                     pixels[index] = 0;
                     continue;
                 }
 
                 let cover = f32::from(cover) / 255.0;
-                let under = f32::from(outline) / 255.0 * (1.0 - cover);
+                let outline = (f32::from(grown_here) / 255.0 / OUTLINE_FULL_FROM)
+                    .min(1.0)
+                    .max(f32::from(backed) / 255.0);
+                let under = outline * (1.0 - cover);
 
                 let [red, green, blue] =
                     [0, 1, 2].map(|c| (ink[c] * cover + dark[c] * under) / 255.0);
@@ -101,6 +105,13 @@ impl Theme {
         }
     }
 }
+
+/// Coverage from which the outline around ink is at full strength: the HUD's dim ink. Dim
+/// text then gets the same dark edge as full ink and reads as solid grey on any wallpaper,
+/// where an outline as faint as its ink would let a bright wallpaper wash it out. Fainter
+/// ink (the graph's area, the dividers, fading sleep letters) keeps a proportionally
+/// fainter outline.
+const OUTLINE_FULL_FROM: f32 = crate::hud::DIM;
 
 /// Outline width in DIPs.
 const OUTLINE_DIP: f32 = 1.0;
@@ -218,6 +229,29 @@ mod tests {
         theme().paint(&coverage, &outline, &Mask::new(1, 1), whole, &mut pixels);
 
         assert_eq!(pixels, [0xFF80_8080]);
+    }
+
+    #[test]
+    fn dim_ink_gets_a_full_outline_and_fainter_ink_a_fainter_one() {
+        let coverage = Mask::new(2, 1);
+        let mut grown = Mask::new(2, 1);
+        grown.set(0, 0, unit_to_byte(crate::hud::DIM));
+        grown.set(1, 0, unit_to_byte(crate::hud::DIVIDER_COVERAGE));
+        let mut pixels = [0; 2];
+
+        let whole = Region {
+            left: 0,
+            top: 0,
+            right: 2,
+            bottom: 1,
+        };
+
+        theme().paint(&coverage, &grown, &Mask::new(2, 1), whole, &mut pixels);
+
+        let [beside_dim, beside_faint] = pixels.map(|pixel| pixel.to_be_bytes()[0]);
+
+        assert_eq!(beside_dim, 255);
+        assert!(beside_faint > 0 && beside_faint < 255, "{beside_faint}");
     }
 
     #[test]
