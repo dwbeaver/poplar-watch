@@ -1,11 +1,10 @@
 //! "Start with Windows": finds the running executable, compares it with the sign-in entry,
-//! and changes the entry when the tray menu asks or when the exe has moved since it was
-//! registered.
+//! and changes the entry when the tray menu asks or when the file it starts is gone.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use poplar_core::autostart::{command, Registration};
+use poplar_core::autostart::{command, target, Registration};
 use poplar_win32::autostart::{register, stored, unregister};
 
 /// Why the sign-in entry could not be checked or changed.
@@ -41,32 +40,39 @@ impl std::error::Error for Error {
     }
 }
 
-/// Whether the entry starts this executable at sign-in. Read from the registry each time,
-/// since the entry can be removed elsewhere (Task Manager's Startup tab, for one).
+/// Whether the entry starts this executable at sign-in, which is what the tray menu's check
+/// mark shows. An entry for another copy that is still on disk leaves the mark off: the item
+/// means "this copy starts with Windows", so choosing it registers this copy in that one's
+/// place, and choosing it again removes the entry.
+///
+/// Read from the registry each time, since the entry can be removed elsewhere (Task
+/// Manager's Startup tab, for one).
 pub(crate) fn is_current() -> Result<bool, Error> {
     let found = Found::read()?;
 
     Ok(found.registration == Registration::Current)
 }
 
-/// Points an entry left behind by a moved or renamed exe at this one. A missing entry stays
-/// missing: the user never asked for one.
+/// Points an entry whose file no longer exists (a moved, renamed or deleted exe) at this
+/// one. An entry for another copy that is still on disk is left alone, and a missing entry
+/// stays missing: the user never asked for one.
 pub(crate) fn repair() -> Result<(), Error> {
     let found = Found::read()?;
 
     match found.registration {
         Registration::Stale => found.register(),
-        Registration::Absent | Registration::Current => Ok(()),
+        Registration::Absent | Registration::Current | Registration::Elsewhere => Ok(()),
     }
 }
 
-/// Removes the entry if it starts this executable, and otherwise makes it do so.
+/// Flips the menu item as [`is_current`] shows it: removes the entry when it starts this
+/// executable, and otherwise registers this executable, replacing any entry there.
 pub(crate) fn toggle() -> Result<(), Error> {
     let found = Found::read()?;
 
     match found.registration {
         Registration::Current => unregister().map_err(Error::Registry),
-        Registration::Absent | Registration::Stale => found.register(),
+        Registration::Absent | Registration::Elsewhere | Registration::Stale => found.register(),
     }
 }
 
@@ -86,7 +92,14 @@ impl Found {
             .map_err(|path| Error::NotUnicode(path.into()))?;
 
         let stored = stored().map_err(Error::Registry)?;
-        let registration = Registration::of(stored.as_deref(), &exe);
+
+        // When existence cannot be told (access denied, for one), the file counts as there,
+        // so an entry is never taken over on a guess.
+        let target_exists = stored
+            .as_deref()
+            .is_some_and(|stored| Path::new(target(stored)).try_exists().unwrap_or(true));
+
+        let registration = Registration::of(stored.as_deref(), &exe, target_exists);
 
         Ok(Self { exe, registration })
     }

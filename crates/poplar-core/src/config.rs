@@ -24,6 +24,10 @@ const DEFAULT_INTERVAL_MS: u64 = 1000;
 /// drifting into the middle of the desktop.
 const DEFAULT_MARGIN: f32 = 24.0;
 
+/// Largest distance from the anchor corner, in DIPs: past any real desktop, yet small
+/// enough that the margin in pixels at any scale stays far inside `i32`.
+const MAX_MARGIN: f32 = 10_000.0;
+
 /// Which corner of the primary monitor's work area the widget sits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -159,9 +163,8 @@ impl Config {
 
         Ok(Self {
             anchor: file.anchor.unwrap_or(defaults.anchor),
-            // `max` also turns NaN into 0.
-            margin_x: file.margin_x.unwrap_or(defaults.margin_x).max(0.0),
-            margin_y: file.margin_y.unwrap_or(defaults.margin_y).max(0.0),
+            margin_x: margin(file.margin_x, defaults.margin_x),
+            margin_y: margin(file.margin_y, defaults.margin_y),
             interval: Duration::from_millis(interval_ms),
             theme: Theme {
                 ink: color("color", file.color.as_deref(), defaults.theme.ink)?,
@@ -295,6 +298,18 @@ fn after_value(line: &str) -> &str {
     value.get(end..).unwrap_or_default()
 }
 
+/// A margin as written, or `default`, limited to `0..=MAX_MARGIN`. NaN becomes 0.
+fn margin(value: Option<f32>, default: f32) -> f32 {
+    let value = value.unwrap_or(default);
+
+    // `clamp` passes NaN through.
+    if value.is_nan() {
+        return 0.0;
+    }
+
+    value.clamp(0.0, MAX_MARGIN)
+}
+
 fn color(key: &'static str, value: Option<&str>, default: Rgb) -> Result<Rgb, ConfigError> {
     let Some(value) = value else {
         return Ok(default);
@@ -358,6 +373,29 @@ mod tests {
             Config::parse("interval_ms = 999999")?.interval,
             Duration::from_secs(60)
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn margins_are_kept_between_zero_and_ten_thousand() -> Result<(), ConfigError> {
+        let absurd = Config::parse(
+            "margin_x = 1e30
+margin_y = -5.0
+",
+        )?;
+
+        assert!((absurd.margin_x - 10_000.0).abs() < f32::EPSILON);
+        assert!(absurd.margin_y.abs() < f32::EPSILON);
+
+        let infinite = Config::parse(
+            "margin_x = inf
+margin_y = nan
+",
+        )?;
+
+        assert!((infinite.margin_x - 10_000.0).abs() < f32::EPSILON);
+        assert!(infinite.margin_y.abs() < f32::EPSILON);
 
         Ok(())
     }

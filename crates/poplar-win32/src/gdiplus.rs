@@ -186,6 +186,8 @@ pub struct Graphics {
 impl Graphics {
     /// A drawing context for `bitmap`. The surface that owns both drops this first.
     pub(super) fn for_bitmap(bitmap: &Bitmap, scale: f32) -> Result<Self, Error> {
+        // Made first: once the graphics object exists, nothing may fail before `Self` owns it.
+        let format = StringFormat::new()?;
         let mut raw = ptr::null_mut();
 
         // SAFETY: `bitmap` owns a live image, borrowed for the call; `raw` is a local out
@@ -196,7 +198,7 @@ impl Graphics {
         let graphics = Self {
             raw: created("GdipGetImageGraphicsContext", raw)?,
             scale,
-            format: StringFormat::new()?,
+            format,
             points: [PointF::default(); MAX_POINTS],
         };
 

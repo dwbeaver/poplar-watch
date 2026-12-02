@@ -35,18 +35,15 @@ pub(crate) fn run() -> Result<(), Error> {
     app.start()?;
 
     if let Some(error) = awareness {
-        app.report(&error);
+        app.report(Activity::Dpi, &error);
     }
 
-    // A portable exe that was moved after registering would otherwise silently not start.
-    if let Err(error) = autostart::repair() {
-        app.report(&error);
-    }
+    // A portable exe that was moved or deleted after registering would otherwise silently
+    // not start.
+    app.record(Activity::Autostart, autostart::repair());
 
     // Startup touched pages (fonts, shell, loader) the steady state never needs again.
-    if let Err(error) = process::trim_working_set() {
-        app.report(&error);
-    }
+    app.record(Activity::WorkingSet, process::trim_working_set());
 
     while let Some(event) = app.window.next_event() {
         match app.handle(event) {
@@ -56,6 +53,57 @@ pub(crate) fn run() -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+/// What the widget was doing when something failed. A later success at the same activity
+/// means the failure is over, so its message is taken off the tray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    /// Opting in to per-monitor DPI, done once at startup.
+    Dpi,
+    /// Repairing or changing the sign-in entry.
+    Autostart,
+    /// Reading the sign-in entry to check the menu item.
+    AutostartCheck,
+    /// Trimming the working set, done once at startup.
+    WorkingSet,
+    /// Reading the counters and drawing the HUD.
+    Sample,
+    /// Drawing and presenting the mascot and scheduling its next frame.
+    Animation,
+    /// Adding the tray icon.
+    TrayIcon,
+    /// Showing the tray menu.
+    TrayMenu,
+    /// Putting a settings menu choice into effect.
+    Settings,
+    /// Placing the window after a display change.
+    Layout,
+}
+
+/// Failures that are still current, oldest first, at most one per activity.
+#[derive(Debug, Default)]
+struct Problems(Vec<(Activity, String)>);
+
+impl Problems {
+    /// Records a failure, replacing an earlier one of the same activity.
+    fn report(&mut self, activity: Activity, text: String) {
+        self.clear(activity);
+        self.0.push((activity, text));
+    }
+
+    /// Forgets the failure of `activity`, if any. Returns whether there was one.
+    fn clear(&mut self, activity: Activity) -> bool {
+        let before = self.0.len();
+        self.0.retain(|(failed, _)| *failed != activity);
+
+        self.0.len() != before
+    }
+
+    /// The most recent failure that is still current.
+    fn latest(&self) -> Option<&str> {
+        self.0.last().map(|(_, text)| text.as_str())
+    }
 }
 
 /// Whether the event loop goes on.
@@ -73,8 +121,9 @@ struct App {
     /// Why `config.toml` is not in effect or a setting was not saved to it, shown in the
     /// tray.
     config_problem: Option<String>,
-    /// The latest failure while running, shown in the tray.
-    runtime_problem: Option<String>,
+    /// Failures while running that have not been followed by a success at the same
+    /// activity. The latest is shown in the tray.
+    runtime_problems: Problems,
     metrics: Metrics,
     mascot: Mascot,
     started: Instant,
@@ -93,7 +142,7 @@ impl App {
             window,
             config,
             config_problem: problem.map(|problem| problem.to_string()),
-            runtime_problem: None,
+            runtime_problems: Problems::default(),
             metrics: Metrics::default(),
             mascot: Mascot::new(Duration::ZERO),
             started,
@@ -109,7 +158,7 @@ impl App {
             Ok(reading) => {
                 self.metrics.record(reading, Duration::ZERO);
             }
-            Err(error) => self.report(&error),
+            Err(error) => self.report(Activity::Sample, &error),
         }
 
         let latest = self.metrics.latest();
@@ -119,9 +168,8 @@ impl App {
 
         // Explorer may not be running yet at logon; TaskbarCreated adds the icon later.
         self.refresh_tooltip();
-        if let Err(error) = self.window.show_tray_icon() {
-            self.report(&error);
-        }
+        let added = self.window.show_tray_icon();
+        self.record(Activity::TrayIcon, added);
 
         self.window.set_timer(Timer::Sample, self.config.interval)?;
         self.animate();
@@ -130,29 +178,26 @@ impl App {
     }
 
     fn handle(&mut self, event: Event) -> Flow {
-        let outcome = match event {
-            Event::Timer(Timer::Sample) => self.sample(),
+        let (activity, outcome) = match event {
+            Event::Timer(Timer::Sample) => (Activity::Sample, self.sample()),
             Event::Timer(Timer::Frame) => {
                 self.animate();
-                Ok(())
-            }
-            Event::TrayMenu => self.show_tray_menu(),
-            Event::Menu(MenuCommand::Autostart) => {
-                if let Err(error) = autostart::toggle() {
-                    self.report(&error);
-                }
 
-                Ok(())
+                return Flow::Continue;
             }
-            Event::Menu(MenuCommand::Setting(choice)) => self.choose(choice),
+            Event::TrayMenu => (Activity::TrayMenu, self.show_tray_menu()),
+            Event::Menu(MenuCommand::Autostart) => {
+                self.record(Activity::Autostart, autostart::toggle());
+
+                return Flow::Continue;
+            }
+            Event::Menu(MenuCommand::Setting(choice)) => (Activity::Settings, self.choose(choice)),
             Event::Menu(MenuCommand::Exit) => return Flow::Exit,
-            Event::DisplayChanged => self.relayout(),
-            Event::TaskbarCreated => self.window.show_tray_icon(),
+            Event::DisplayChanged => (Activity::Layout, self.relayout()),
+            Event::TaskbarCreated => (Activity::TrayIcon, self.window.show_tray_icon()),
         };
 
-        if let Err(error) = outcome {
-            self.report(&error);
-        }
+        self.record(activity, outcome);
 
         Flow::Continue
     }
@@ -189,18 +234,15 @@ impl App {
         let wait = self.mascot.next_change_in(now);
         let scheduled = self.window.set_timer(Timer::Frame, wait);
 
-        for error in [shown.err(), scheduled.err()].into_iter().flatten() {
-            self.report(&error);
-        }
+        self.record(Activity::Animation, shown.and(scheduled));
     }
 
     /// Modal: returns when the menu closes. The choice arrives as a later event.
     fn show_tray_menu(&mut self) -> Result<(), Error> {
         // An entry that cannot be read is reported, and the item shows unchecked.
-        let starts_with_windows = autostart::is_current().unwrap_or_else(|error| {
-            self.report(&error);
-            false
-        });
+        let checked = autostart::is_current();
+        let starts_with_windows = checked.as_ref().is_ok_and(|current| *current);
+        self.record(Activity::AutostartCheck, checked.map(|_| ()));
 
         self.window
             .show_tray_menu(self.problem(), &self.config, starts_with_windows)
@@ -250,12 +292,26 @@ impl App {
     fn problem(&self) -> Option<&str> {
         let config = self.config_problem.as_deref();
 
-        config.or(self.runtime_problem.as_deref())
+        config.or(self.runtime_problems.latest())
+    }
+
+    /// Shows the failure of `outcome` in the tray, or takes an earlier failure of the same
+    /// activity off it once `activity` succeeds.
+    fn record<E: fmt::Display>(&mut self, activity: Activity, outcome: Result<(), E>) {
+        match outcome {
+            Ok(()) => {
+                // Only a change is worth a shell call; most successes clear nothing.
+                if self.runtime_problems.clear(activity) {
+                    self.refresh_tooltip();
+                }
+            }
+            Err(error) => self.report(activity, &error),
+        }
     }
 
     /// Remembers a failure so the tray can show it. The widget keeps running.
-    fn report(&mut self, error: &impl fmt::Display) {
-        self.runtime_problem = Some(error.to_string());
+    fn report(&mut self, activity: Activity, error: &impl fmt::Display) {
+        self.runtime_problems.report(activity, error.to_string());
         self.refresh_tooltip();
     }
 
@@ -272,5 +328,39 @@ impl App {
             reason = "the text is kept for the next add"
         )]
         let _ = self.window.set_tray_tooltip(&text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_success_clears_only_the_failure_of_its_own_activity() {
+        let mut problems = Problems::default();
+        problems.report(Activity::TrayIcon, "tray add failed".to_owned());
+        problems.report(Activity::Sample, "counters failed".to_owned());
+
+        assert_eq!(problems.latest(), Some("counters failed"));
+        assert!(problems.clear(Activity::Sample));
+
+        // The tray failure is still current, so it shows again.
+        assert_eq!(problems.latest(), Some("tray add failed"));
+        assert!(!problems.clear(Activity::Sample));
+
+        assert!(problems.clear(Activity::TrayIcon));
+        assert_eq!(problems.latest(), None);
+    }
+
+    #[test]
+    fn a_repeated_failure_replaces_the_earlier_one_and_becomes_the_latest() {
+        let mut problems = Problems::default();
+        problems.report(Activity::Settings, "first".to_owned());
+        problems.report(Activity::Layout, "layout".to_owned());
+        problems.report(Activity::Settings, "second".to_owned());
+
+        assert_eq!(problems.latest(), Some("second"));
+        assert!(problems.clear(Activity::Settings));
+        assert_eq!(problems.latest(), Some("layout"));
     }
 }

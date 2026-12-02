@@ -11,7 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::time::Duration;
 
 use windows::core::{w, HSTRING, PCWSTR};
@@ -175,14 +175,18 @@ const fn low_byte(value: u32) -> u8 {
     value.to_le_bytes()[0]
 }
 
-/// The widget window and its tray icon. Both are removed on drop, the icon first.
+/// The widget window and its tray icon. The icon is removed when the window is destroyed,
+/// by drop or by the system, and the window is destroyed on drop.
 #[derive(Debug)]
 pub struct Window {
     hwnd: HWND,
-    /// Boxed so its address stays fixed while the window procedure refers to it.
-    inbox: Box<Inbox>,
-    /// The tray icon's image. Fields drop after `Window::drop` has removed the icon from
-    /// the notification area, so the image is never destroyed while the shell uses it.
+    /// A leaked `Box<Inbox>`, freed in `Drop` once the window is gone. Held as a raw pointer
+    /// rather than a `Box` so that moving `Window` never asserts unique access to the inbox
+    /// while the window procedure holds the same address.
+    inbox: NonNull<Inbox>,
+    /// The tray icon's image. Fields drop after `Window::drop` has destroyed the window,
+    /// which removes the icon from the notification area, so the image is never destroyed
+    /// while the shell uses it.
     tray_icon: tray::Icon,
     /// The tray icon's current tooltip, kept to re-add the icon after Explorer restarts.
     tooltip: Cell<Tooltip>,
@@ -221,20 +225,21 @@ impl Window {
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let taskbar_created = NonZeroU32::new(taskbar_created);
 
-        let inbox = Box::new(Inbox {
+        let inbox = NonNull::from(Box::leak(Box::new(Inbox {
             events: RefCell::new(VecDeque::with_capacity(8)),
             taskbar_created,
             destroyed: Cell::new(false),
-        });
+        })));
 
         let title = HSTRING::from(DISPLAY_NAME);
 
         // LAYERED + TRANSPARENT: per-pixel alpha, and clicks fall through to the desktop.
         // TOOLWINDOW + NOACTIVATE: not in Alt+Tab, never takes focus.
         // SAFETY: the class is registered, and the window copies the title, which outlives
-        // the call. The creation parameter points at the boxed inbox, which outlives the
-        // window because `Window::drop` destroys the window first.
-        let hwnd = unsafe {
+        // the call. The creation parameter is the leaked inbox, which outlives the window
+        // because `Window::drop` frees it only after the window is destroyed, and which is
+        // freed below if creation fails.
+        let created = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 CLASS_NAME,
@@ -247,10 +252,22 @@ impl Window {
                 HWND::default(),
                 None,
                 instance,
-                Some(ptr::from_ref::<Inbox>(&inbox).cast()),
+                Some(inbox.as_ptr().cast_const().cast()),
             )
-        }
-        .map_err(os("CreateWindowExW"))?;
+        };
+
+        let hwnd = match created {
+            Ok(hwnd) => hwnd,
+            Err(error) => {
+                // SAFETY: the pointer came from `Box::leak` above and nothing else owns it. A
+                // window that got as far as WM_NCCREATE was destroyed before CreateWindowExW
+                // returned, and its WM_NCDESTROY cleared the user data, so no window
+                // procedure can reach the inbox any more.
+                drop(unsafe { Box::from_raw(inbox.as_ptr()) });
+
+                return Err(os("CreateWindowExW")(error));
+            }
+        };
 
         Ok(Self {
             hwnd,
@@ -260,11 +277,19 @@ impl Window {
         })
     }
 
+    /// The state shared with the window procedure.
+    fn inbox(&self) -> &Inbox {
+        // SAFETY: `self.inbox` came from `Box::leak` in `create` and is freed only in `Drop`,
+        // so it is alive while `self` is borrowed. Neither this type nor the window procedure
+        // ever creates a `&mut` to it, so shared references may coexist.
+        unsafe { self.inbox.as_ref() }
+    }
+
     /// The window handle, as long as the window exists. The system can destroy the window
     /// behind our back (on `WM_CLOSE`, for example); after that the handle may be reused
     /// by another window, so it must not be passed to any call.
     fn live(&self) -> Result<HWND, Error> {
-        if self.inbox.destroyed.get() {
+        if self.inbox().destroyed.get() {
             return Err(Error::WindowGone);
         }
 
@@ -275,7 +300,7 @@ impl Window {
     /// window has been destroyed and the quit message arrived.
     pub fn next_event(&self) -> Option<Event> {
         loop {
-            if let Some(event) = self.inbox.pop() {
+            if let Some(event) = self.inbox().pop() {
                 return Some(event);
             }
 
@@ -442,24 +467,27 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        let Ok(hwnd) = self.live() else {
+        if let Ok(hwnd) = self.live() {
+            // SAFETY: `hwnd` is a live window of this thread. Destroying it runs the window
+            // procedure, which removes the tray icon and touches only the inbox, still
+            // allocated at this point.
+            let destroyed = unsafe { DestroyWindow(hwnd) };
+
+            // Only an invalid handle makes this fail, which `live` rules out.
+            debug_assert!(destroyed.is_ok(), "DestroyWindow failed");
+        }
+
+        // A window that still exists could still reach the inbox, so it is leaked rather
+        // than freed. Only a failed DestroyWindow gets here.
+        if !self.inbox().destroyed.get() {
             return;
-        };
+        }
 
-        // Fails when the icon was never added or Explorer is not running; either way no icon
-        // is left behind.
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "failure leaves nothing to clean up"
-        )]
-        let _ = tray::remove(hwnd);
-
-        // SAFETY: `hwnd` is a live window of this thread. Destroying it runs the window
-        // procedure, which touches only the inbox, still owned by `self` at this point.
-        let destroyed = unsafe { DestroyWindow(hwnd) };
-
-        // Only an invalid handle makes this fail, which `live` rules out.
-        debug_assert!(destroyed.is_ok(), "DestroyWindow failed");
+        // SAFETY: the pointer came from `Box::leak` in `create` and is freed exactly once,
+        // here. The window is destroyed, and WM_NCDESTROY, which DestroyWindow sends right
+        // after WM_DESTROY, cleared the user data, so the window procedure can no longer
+        // reach it; `&mut self` rules out any reference from `Window::inbox` still alive.
+        drop(unsafe { Box::from_raw(self.inbox.as_ptr()) });
     }
 }
 
@@ -510,8 +538,8 @@ extern "system" fn window_procedure(
     let address = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
 
     // SAFETY: the user data is null (before WM_NCCREATE, after WM_NCDESTROY) or the inbox
-    // the owning `Window` keeps boxed until after the window is destroyed. Only shared
-    // references to it are ever created.
+    // the owning `Window` frees only after the window is destroyed. Only shared references
+    // to it are ever created.
     let Some(inbox) = (unsafe { (address as *const Inbox).as_ref() }) else {
         return default_procedure(hwnd, message, wparam, lparam);
     };
@@ -524,6 +552,15 @@ extern "system" fn window_procedure(
     match message {
         WM_DESTROY => {
             inbox.destroyed.set(true);
+
+            // Here rather than in `Window::drop`, so the icon also goes when the system
+            // destroys the window (an outside WM_CLOSE, for one). Fails when the icon was
+            // never added or Explorer is not running; either way no icon is left behind.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "failure leaves nothing to clean up"
+            )]
+            let _ = tray::remove(hwnd);
 
             // SAFETY: takes a plain exit code and posts WM_QUIT to this thread's queue, which
             // ends `Window::next_event` once the queue drains.
