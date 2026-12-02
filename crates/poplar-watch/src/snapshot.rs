@@ -1,9 +1,11 @@
 //! `--snapshot`: renders one frame of the widget to a PNG through the same `Scene` the
-//! window uses, with fixed sample data and default colours, without a window or tray icon.
+//! window uses, with fixed sample data and the colours of `config.toml` next to the
+//! executable (the defaults without one), without a window or tray icon.
 
 use std::fmt;
 
 use crate::cli::Snapshot;
+use crate::config_file;
 use crate::scene::Scene;
 use poplar_core::mascot::state::Mascot;
 use poplar_core::metrics::history::{History, HISTORY_LEN};
@@ -11,7 +13,6 @@ use poplar_core::metrics::memory::MemoryUsage;
 use poplar_core::metrics::network::{Rate, Throughput};
 use poplar_core::metrics::{Percent, Sample};
 use poplar_core::raster::dim_f32;
-use poplar_core::theme::Theme;
 
 #[derive(Debug)]
 pub(crate) enum Error {
@@ -54,7 +55,10 @@ pub(crate) fn render(request: &Snapshot) -> Result<(), Error> {
         std::fs::create_dir_all(directory).map_err(Error::CreateDirectory)?;
     }
 
-    let mut scene = Scene::new(request.scale, Theme::default())?;
+    // A file that cannot be used means the default colours, as it does for the widget.
+    let theme = config_file::load().config.theme;
+
+    let mut scene = Scene::new(request.scale, theme)?;
     scene.draw_hud(&sample(request.cpu), &history(request.cpu))?;
 
     let mascot = Mascot::posed(request.phase, request.cpu, request.stage, request.mouth);

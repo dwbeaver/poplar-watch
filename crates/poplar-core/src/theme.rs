@@ -1,6 +1,8 @@
 //! Ink: everything is drawn as coverage, then painted in one ink colour with a thin dark
 //! outline so it stays legible on bright and dark wallpapers alike.
 
+use std::fmt;
+
 use crate::raster::{unit_to_byte, Disk, Mask, Region};
 
 /// An opaque colour.
@@ -12,6 +14,14 @@ pub struct Rgb {
 }
 
 impl Rgb {
+    /// The colour `0xRRGGBB`, as `#RRGGBB` is written. The top byte is ignored.
+    #[must_use]
+    pub const fn from_hex(value: u32) -> Self {
+        let [_, red, green, blue] = value.to_be_bytes();
+
+        Self { red, green, blue }
+    }
+
     /// Parses `#RRGGBB`; the `#` is optional. `None` for anything else.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
@@ -33,6 +43,13 @@ impl Rgb {
 
     fn channels(self) -> [f32; 3] {
         [self.red, self.green, self.blue].map(f32::from)
+    }
+}
+
+/// `#RRGGBB`, the form `parse` reads.
+impl fmt::Display for Rgb {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{:02X}{:02X}{:02X}", self.red, self.green, self.blue)
     }
 }
 

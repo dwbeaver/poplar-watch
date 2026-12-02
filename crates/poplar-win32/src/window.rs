@@ -33,8 +33,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::surface::Surface;
 use crate::tray::{self, Tooltip};
 use crate::{dpi, os, struct_size, Error};
+use poplar_core::config::Config;
 use poplar_core::layout::ScreenRect;
 use poplar_core::product::DISPLAY_NAME;
+use poplar_core::settings::{Choice, Group};
 
 const CLASS_NAME: PCWSTR = w!("PoplarWatchWidget");
 
@@ -85,26 +87,57 @@ impl Timer {
 pub enum MenuCommand {
     /// Toggle "Start with Windows".
     Autostart,
-    Reload,
     Exit,
+    /// An item of one of the settings submenus.
+    Setting(Choice),
 }
+
+/// Ids of a settings submenu start here, plus the item's place in its group. Each group
+/// leaves room for `SETTING_GROUP_SPAN` items.
+const SETTING_IDS_FROM: u16 = 100;
+const SETTING_GROUP_SPAN: u16 = 20;
 
 impl MenuCommand {
     /// Ids already in use keep their number, so a command posted from outside (a script,
-    /// a test) keeps meaning the same thing.
+    /// a test) keeps meaning the same thing. Id 1 was "Reload config" and stays unused.
     pub(super) fn id(self) -> u16 {
         match self {
-            Self::Reload => 1,
             Self::Exit => 2,
             Self::Autostart => 3,
+            Self::Setting(choice) => setting_id(choice),
         }
     }
 
     fn from_id(id: u16) -> Option<Self> {
-        [Self::Autostart, Self::Reload, Self::Exit]
+        let settings = Group::ALL
             .into_iter()
+            .flat_map(|group| group.choices().iter().copied().map(Self::Setting));
+
+        [Self::Autostart, Self::Exit]
+            .into_iter()
+            .chain(settings)
             .find(|command| command.id() == id)
     }
+}
+
+fn setting_id(choice: Choice) -> u16 {
+    let group = choice.group();
+
+    let group_index = match group {
+        Group::Position => 0,
+        Group::Interval => 1,
+        Group::Color => 2,
+    };
+
+    // Every choice is listed in its own group, so the 0 fallback is never taken.
+    let place = group
+        .choices()
+        .iter()
+        .position(|item| *item == choice)
+        .and_then(|place| u16::try_from(place).ok())
+        .unwrap_or_default();
+
+    SETTING_IDS_FROM + group_index * SETTING_GROUP_SPAN + place
 }
 
 /// The only state the window procedure touches. It is reached through shared references
@@ -400,9 +433,10 @@ impl Window {
     pub fn show_tray_menu(
         &self,
         problem: Option<&str>,
+        settings: &Config,
         starts_with_windows: bool,
     ) -> Result<(), Error> {
-        tray::show_menu(self.live()?, problem, starts_with_windows)
+        tray::show_menu(self.live()?, problem, settings, starts_with_windows)
     }
 }
 
@@ -596,16 +630,58 @@ mod tests {
         );
 
         assert_eq!(
-            event(WM_COMMAND, 1, 0),
-            Some(Event::Menu(MenuCommand::Reload))
-        );
-
-        assert_eq!(
             event(WM_COMMAND, 3, 0),
             Some(Event::Menu(MenuCommand::Autostart))
         );
 
         assert_eq!(event(WM_COMMAND, 9, 0), None);
+    }
+
+    #[test]
+    fn the_retired_reload_id_means_nothing() {
+        assert_eq!(event(WM_COMMAND, 1, 0), None);
+    }
+
+    #[test]
+    fn settings_ids_are_grouped_by_submenu_in_menu_order() {
+        use poplar_core::config::Anchor;
+        use poplar_core::settings::{Pace, Palette};
+
+        let expected = [
+            (100, Choice::Position(Anchor::TopLeft)),
+            (103, Choice::Position(Anchor::BottomRight)),
+            (120, Choice::Interval(Pace::OneSecond)),
+            (122, Choice::Interval(Pace::FiveSeconds)),
+            (140, Choice::Color(Palette::White)),
+            (141, Choice::Color(Palette::Black)),
+        ];
+
+        for (id, choice) in expected {
+            assert_eq!(
+                event(WM_COMMAND, id, 0),
+                Some(Event::Menu(MenuCommand::Setting(choice)))
+            );
+        }
+    }
+
+    #[test]
+    fn every_menu_command_has_its_own_id_that_maps_back_to_it() {
+        let settings = Group::ALL
+            .into_iter()
+            .flat_map(|group| group.choices().iter().copied().map(MenuCommand::Setting));
+
+        let commands: Vec<MenuCommand> = [MenuCommand::Autostart, MenuCommand::Exit]
+            .into_iter()
+            .chain(settings)
+            .collect();
+
+        for command in &commands {
+            assert_eq!(MenuCommand::from_id(command.id()), Some(*command));
+        }
+
+        for group in Group::ALL {
+            assert!(u16::try_from(group.choices().len()).is_ok_and(|len| len <= SETTING_GROUP_SPAN));
+        }
     }
 
     #[test]
