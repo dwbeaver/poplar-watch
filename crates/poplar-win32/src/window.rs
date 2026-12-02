@@ -82,20 +82,25 @@ impl Timer {
 /// Tray menu commands. They arrive as `WM_COMMAND` with the id in the low word of `wParam`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
+    /// Toggle "Start with Windows".
+    Autostart,
     Reload,
     Exit,
 }
 
 impl MenuCommand {
+    /// Ids already in use keep their number, so a command posted from outside (a script,
+    /// a test) keeps meaning the same thing.
     pub(super) fn id(self) -> u16 {
         match self {
             Self::Reload => 1,
             Self::Exit => 2,
+            Self::Autostart => 3,
         }
     }
 
     fn from_id(id: u16) -> Option<Self> {
-        [Self::Reload, Self::Exit]
+        [Self::Autostart, Self::Reload, Self::Exit]
             .into_iter()
             .find(|command| command.id() == id)
     }
@@ -380,8 +385,12 @@ impl Window {
     /// # Errors
     ///
     /// Returns the [`Error`] of the Win32 call that failed.
-    pub fn show_tray_menu(&self, problem: Option<&str>) -> Result<(), Error> {
-        tray::show_menu(self.live()?, problem)
+    pub fn show_tray_menu(
+        &self,
+        problem: Option<&str>,
+        starts_with_windows: bool,
+    ) -> Result<(), Error> {
+        tray::show_menu(self.live()?, problem, starts_with_windows)
     }
 }
 
@@ -577,6 +586,11 @@ mod tests {
         assert_eq!(
             event(WM_COMMAND, 1, 0),
             Some(Event::Menu(MenuCommand::Reload))
+        );
+
+        assert_eq!(
+            event(WM_COMMAND, 3, 0),
+            Some(Event::Menu(MenuCommand::Autostart))
         );
 
         assert_eq!(event(WM_COMMAND, 9, 0), None);

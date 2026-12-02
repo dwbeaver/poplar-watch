@@ -6,6 +6,7 @@
     reason = "the project has no public repository yet, and a made-up URL would be worse"
 )]
 
+pub mod autostart;
 pub mod counters;
 pub mod dpi;
 pub mod gdiplus;

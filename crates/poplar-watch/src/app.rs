@@ -4,8 +4,10 @@
 //! `platform::window`). Every `&mut App` therefore comes from that loop, one at a time, even
 //! while the tray menu's modal loop is dispatching messages underneath `App::handle`.
 
+use std::fmt;
 use std::time::{Duration, Instant};
 
+use crate::autostart;
 use crate::config_file::{self, Loaded};
 use crate::scene::Scene;
 use poplar_core::config::Config;
@@ -32,6 +34,11 @@ pub(crate) fn run() -> Result<(), Error> {
     app.start()?;
 
     if let Some(error) = awareness {
+        app.report(&error);
+    }
+
+    // A portable exe that was moved after registering would otherwise silently not start.
+    if let Err(error) = autostart::repair() {
         app.report(&error);
     }
 
@@ -127,8 +134,14 @@ impl App {
                 self.animate();
                 Ok(())
             }
-            // Modal: returns when the menu closes. The choice arrives as a later event.
-            Event::TrayMenu => self.window.show_tray_menu(self.problem()),
+            Event::TrayMenu => self.show_tray_menu(),
+            Event::Menu(MenuCommand::Autostart) => {
+                if let Err(error) = autostart::toggle() {
+                    self.report(&error);
+                }
+
+                Ok(())
+            }
             Event::Menu(MenuCommand::Reload) => self.reload(),
             Event::Menu(MenuCommand::Exit) => return Flow::Exit,
             Event::DisplayChanged => self.relayout(),
@@ -179,6 +192,18 @@ impl App {
         }
     }
 
+    /// Modal: returns when the menu closes. The choice arrives as a later event.
+    fn show_tray_menu(&mut self) -> Result<(), Error> {
+        // An entry that cannot be read is reported, and the item shows unchecked.
+        let starts_with_windows = autostart::is_current().unwrap_or_else(|error| {
+            self.report(&error);
+            false
+        });
+
+        self.window
+            .show_tray_menu(self.problem(), starts_with_windows)
+    }
+
     fn reload(&mut self) -> Result<(), Error> {
         let Loaded { config, problem } = config_file::load();
         self.config = config;
@@ -223,7 +248,7 @@ impl App {
     }
 
     /// Remembers a failure so the tray can show it. The widget keeps running.
-    fn report(&mut self, error: &Error) {
+    fn report(&mut self, error: &impl fmt::Display) {
         self.runtime_problem = Some(error.to_string());
         self.refresh_tooltip();
     }
