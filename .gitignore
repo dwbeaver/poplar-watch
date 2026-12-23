@@ -1,5 +1,7 @@
 /target
 /config.toml
 
-# Local agent notes: machine-specific paths, not for the repository.
+# Local agent notes, not for the repository.
+/AGENTS.md
 /CLAUDE.md
+/CLAUDE.local.md
