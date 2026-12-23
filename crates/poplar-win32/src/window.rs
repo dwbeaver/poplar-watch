@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
-use std::ptr::{self, NonNull};
+use std::ptr;
 use std::time::Duration;
 
 use windows::core::{w, HSTRING, PCWSTR};
@@ -9,13 +9,12 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, S
 use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, HDC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UpdateLayeredWindow, CREATESTRUCTW, GWLP_USERDATA, HWND_BOTTOM, MSG, SPI_GETWORKAREA,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    ULW_ALPHA, WINDOWPOS, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow, HWND_BOTTOM, MSG,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WINDOWPOS, WM_APP, WM_COMMAND, WM_CONTEXTMENU,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
     WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -115,14 +114,25 @@ fn setting_id(choice: Choice) -> u16 {
     SETTING_IDS_FROM + group_index * SETTING_GROUP_SPAN + place
 }
 
-#[derive(Debug)]
+thread_local! {
+    static INBOX: Inbox = const { Inbox::new() };
+}
+
 struct Inbox {
     events: RefCell<VecDeque<Event>>,
-    taskbar_created: Option<NonZeroU32>,
+    taskbar_created: Cell<Option<NonZeroU32>>,
     destroyed: Cell<bool>,
 }
 
 impl Inbox {
+    const fn new() -> Self {
+        Self {
+            events: RefCell::new(VecDeque::new()),
+            taskbar_created: Cell::new(None),
+            destroyed: Cell::new(false),
+        }
+    }
+
     fn push(&self, event: Event) {
         let mut events = self.events.borrow_mut();
 
@@ -146,7 +156,6 @@ const fn low_byte(value: u32) -> u8 {
 #[derive(Debug)]
 pub struct Window {
     hwnd: HWND,
-    inbox: NonNull<Inbox>,
     tray_icon: TrayIcon,
 }
 
@@ -174,21 +183,16 @@ impl Window {
 
         // SAFETY: the name is a static NUL-terminated string the call only reads.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-        let taskbar_created = NonZeroU32::new(taskbar_created);
 
-        let inbox = NonNull::from(Box::leak(Box::new(Inbox {
-            events: RefCell::new(VecDeque::with_capacity(8)),
-            taskbar_created,
-            destroyed: Cell::new(false),
-        })));
+        INBOX.with(|inbox| {
+            inbox.taskbar_created.set(NonZeroU32::new(taskbar_created));
+        });
 
         let title = HSTRING::from(DISPLAY_NAME);
 
         // SAFETY: the class is registered, and the window copies the title, which outlives
-        // the call. The creation parameter is the leaked inbox, which outlives the window
-        // because `Window::drop` frees it only after the window is destroyed, and which is
-        // freed below if creation fails.
-        let created = unsafe {
+        // the call.
+        let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 CLASS_NAME,
@@ -201,39 +205,16 @@ impl Window {
                 HWND::default(),
                 None,
                 instance,
-                Some(inbox.as_ptr().cast_const().cast()),
+                None,
             )
-        };
+        }
+        .map_err(os("CreateWindowExW"))?;
 
-        let hwnd = match created {
-            Ok(hwnd) => hwnd,
-            Err(error) => {
-                // SAFETY: the pointer came from `Box::leak` above and nothing else owns it. A
-                // window that got as far as WM_NCCREATE was destroyed before CreateWindowExW
-                // returned, and its WM_NCDESTROY cleared the user data, so no window
-                // procedure can reach the inbox any more.
-                drop(unsafe { Box::from_raw(inbox.as_ptr()) });
-
-                return Err(os("CreateWindowExW")(error));
-            }
-        };
-
-        Ok(Self {
-            hwnd,
-            inbox,
-            tray_icon,
-        })
-    }
-
-    fn inbox(&self) -> &Inbox {
-        // SAFETY: `self.inbox` came from `Box::leak` in `create` and is freed only in `Drop`,
-        // so it is alive while `self` is borrowed. Neither this type nor the window procedure
-        // ever creates a `&mut` to it, so shared references may coexist.
-        unsafe { self.inbox.as_ref() }
+        Ok(Self { hwnd, tray_icon })
     }
 
     fn live(&self) -> Result<HWND, Error> {
-        if self.inbox().destroyed.get() {
+        if INBOX.with(|inbox| inbox.destroyed.get()) {
             return Err(Error::WindowGone);
         }
 
@@ -243,7 +224,7 @@ impl Window {
     #[must_use]
     pub fn next_event(&self) -> Option<Event> {
         loop {
-            if let Some(event) = self.inbox().pop() {
+            if let Some(event) = INBOX.with(Inbox::pop) {
                 return Some(event);
             }
 
@@ -377,23 +358,11 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         if let Ok(hwnd) = self.live() {
-            // SAFETY: `hwnd` is a live window of this thread. Destroying it runs the window
-            // procedure, which removes the tray icon and touches only the inbox, still
-            // allocated at this point.
+            // SAFETY: `hwnd` is a live window of this thread; the call takes plain values only.
             let destroyed = unsafe { DestroyWindow(hwnd) };
 
             debug_assert!(destroyed.is_ok(), "DestroyWindow failed");
         }
-
-        if !self.inbox().destroyed.get() {
-            return;
-        }
-
-        // SAFETY: the pointer came from `Box::leak` in `create` and is freed exactly once,
-        // here. The window is destroyed, and WM_NCDESTROY, which DestroyWindow sends right
-        // after WM_DESTROY, cleared the user data, so the window procedure can no longer
-        // reach it; `&mut self` rules out any reference from `Window::inbox` still alive.
-        drop(unsafe { Box::from_raw(self.inbox.as_ptr()) });
     }
 }
 
@@ -425,74 +394,38 @@ extern "system" fn window_procedure(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match message {
-        WM_NCCREATE => attach_inbox(hwnd, lparam),
-        WM_WINDOWPOSCHANGING => {
-            keep_at_bottom(lparam);
-            return LRESULT(0);
-        }
-        _ => {}
-    }
+    if message == WM_WINDOWPOSCHANGING {
+        keep_at_bottom(lparam);
 
-    // SAFETY: `hwnd` is the window this procedure was called for, so it is alive for the
-    // call; reading its user data touches no memory of ours.
-    let address = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-
-    // SAFETY: the user data is null (before WM_NCCREATE, after WM_NCDESTROY) or the inbox
-    // the owning `Window` frees only after the window is destroyed. Only shared references
-    // to it are ever created.
-    let Some(inbox) = (unsafe { (address as *const Inbox).as_ref() }) else {
-        return default_procedure(hwnd, message, wparam, lparam);
-    };
-
-    if let Some(event) = translate(message, wparam, lparam, inbox.taskbar_created) {
-        inbox.push(event);
         return LRESULT(0);
     }
 
-    match message {
-        WM_DESTROY => {
-            inbox.destroyed.set(true);
+    let taskbar_created = INBOX.with(|inbox| inbox.taskbar_created.get());
 
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "failure leaves nothing to clean up"
-            )]
-            let _ = tray::remove(hwnd);
+    if let Some(event) = translate(message, wparam, lparam, taskbar_created) {
+        INBOX.with(|inbox| inbox.push(event));
 
-            // SAFETY: takes a plain exit code and posts WM_QUIT to this thread's queue, which
-            // ends `Window::next_event` once the queue drains.
-            unsafe { PostQuitMessage(0) };
-
-            LRESULT(0)
-        }
-        WM_NCDESTROY => {
-            // SAFETY: `hwnd` is still alive during WM_NCDESTROY; storing 0 detaches the inbox
-            // so no later message can reach it after its owner frees it.
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
-
-            default_procedure(hwnd, message, wparam, lparam)
-        }
-        _ => default_procedure(hwnd, message, wparam, lparam),
+        return LRESULT(0);
     }
-}
 
-fn default_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_DESTROY {
+        INBOX.with(|inbox| inbox.destroyed.set(true));
+
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "failure leaves nothing to clean up"
+        )]
+        let _ = tray::remove(hwnd);
+
+        // SAFETY: takes a plain exit code and posts WM_QUIT to this thread's queue, which
+        // ends `Window::next_event` once the queue drains.
+        unsafe { PostQuitMessage(0) };
+
+        return LRESULT(0);
+    }
+
     // SAFETY: forwards the arguments the system passed to the window procedure unchanged.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-}
-
-fn attach_inbox(hwnd: HWND, lparam: LPARAM) {
-    // SAFETY: for WM_NCCREATE, lParam points at the CREATESTRUCTW of this creation, valid for
-    // the duration of the message.
-    let Some(create) = (unsafe { (lparam.0 as *const CREATESTRUCTW).as_ref() }) else {
-        return;
-    };
-
-    // SAFETY: `hwnd` is the window being created, alive for the call. The stored value is
-    // the inbox address `Window::create` passed, which stays valid until WM_NCDESTROY
-    // clears it, and is only ever read back as a shared reference.
-    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize) };
 }
 
 fn keep_at_bottom(lparam: LPARAM) {
@@ -634,11 +567,7 @@ mod tests {
 
     #[test]
     fn inbox_drops_duplicate_pending_events() {
-        let inbox = Inbox {
-            events: RefCell::new(VecDeque::new()),
-            taskbar_created: NonZeroU32::new(TASKBAR_CREATED),
-            destroyed: Cell::new(false),
-        };
+        let inbox = Inbox::new();
 
         inbox.push(Event::Timer(Timer::Frame));
         inbox.push(Event::Timer(Timer::Frame));
