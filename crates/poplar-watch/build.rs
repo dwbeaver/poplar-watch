@@ -6,11 +6,6 @@
 //! `cvtres` produce, so no resource compiler is needed. The linker takes it like any other
 //! object.
 
-#![expect(
-    clippy::cargo_common_metadata,
-    reason = "the project has no public repository yet, and a made-up URL would be worse"
-)]
-
 use std::error::Error;
 use std::path::{Path, PathBuf};
 

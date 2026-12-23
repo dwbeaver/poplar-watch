@@ -2,10 +2,6 @@
 //! a beaver that gnaws faster as CPU load rises and sleeps when the machine is idle.
 
 #![windows_subsystem = "windows"]
-#![expect(
-    clippy::cargo_common_metadata,
-    reason = "the project has no public repository yet, and a made-up URL would be worse"
-)]
 
 mod app;
 mod autostart;

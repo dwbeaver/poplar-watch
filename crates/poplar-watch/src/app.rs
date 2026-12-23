@@ -1,7 +1,7 @@
 //! The running widget: owns the window, scene and state, and handles events.
 //!
 //! `App` is owned by the event loop in `run`, and the window procedure cannot reach it (see
-//! `platform::window`). Every `&mut App` therefore comes from that loop, one at a time, even
+//! `poplar_win32::window`). Every `&mut App` therefore comes from that loop, one at a time, even
 //! while the tray menu's modal loop is dispatching messages underneath `App::handle`.
 
 use std::fmt;

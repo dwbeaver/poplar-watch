@@ -6,6 +6,8 @@ members = ["crates/poplar-core", "crates/poplar-win32", "crates/poplar-watch"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/dwbeaver/poplar-watch"
+readme = "README.md"
 keywords = ["system-monitor", "desktop", "widget", "windows"]
 categories = ["gui", "os::windows-apis"]
 

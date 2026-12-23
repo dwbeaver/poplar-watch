@@ -5,11 +5,6 @@
 //!
 //! Everything here is plain Rust, so it is tested without Windows.
 
-#![expect(
-    clippy::cargo_common_metadata,
-    reason = "the project has no public repository yet, and a made-up URL would be worse"
-)]
-
 pub mod autostart;
 pub mod config;
 pub mod hud;

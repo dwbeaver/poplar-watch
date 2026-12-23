@@ -3,11 +3,6 @@
 //!
 //! Writes one `.a8` file per mask plus `sprites.rs`, which `src/mascot/sprites.rs` includes.
 
-#![expect(
-    clippy::cargo_common_metadata,
-    reason = "the project has no public repository yet, and a made-up URL would be worse"
-)]
-
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt::Write as _;

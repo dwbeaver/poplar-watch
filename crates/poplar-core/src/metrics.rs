@@ -1,5 +1,5 @@
 //! System load figures computed from raw OS counters. Pure arithmetic: the counters are read
-//! in `platform::counters` and handed in, so everything here is testable without Windows.
+//! in `poplar_win32::counters` and handed in, so everything here is testable without Windows.
 
 pub mod cpu;
 pub mod history;

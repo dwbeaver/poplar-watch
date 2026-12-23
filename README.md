@@ -17,6 +17,9 @@ The widget is drawn straight onto the desktop, behind your windows.\
 Clicks pass through it, so it never gets in the way.\
 It has no taskbar button.
 
+The tray icon is the same beaver, so you can still see it when windows cover the desktop.\
+Point at it to see CPU and RAM usage.
+
 ## The beaver
 
 - The busier the CPU, the faster it chews. It reaches full speed at 60% usage.

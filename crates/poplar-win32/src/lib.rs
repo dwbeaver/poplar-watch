@@ -1,11 +1,6 @@
 //! Everything that talks to Windows. All `unsafe` in the workspace lives in this crate; the
 //! rest of the program sees safe functions and owning types that release in `Drop`.
 
-#![expect(
-    clippy::cargo_common_metadata,
-    reason = "the project has no public repository yet, and a made-up URL would be worse"
-)]
-
 pub mod autostart;
 pub mod counters;
 pub mod dpi;
