@@ -9,12 +9,11 @@ use std::time::{Duration, Instant};
 
 use crate::autostart;
 use crate::config_file::{self, Loaded};
-use crate::resource;
 use crate::scene::Scene;
 use poplar_core::config::Config;
 use poplar_core::layout::{dips_to_px, place};
-use poplar_core::mascot::state::Mascot;
-use poplar_core::metrics::Metrics;
+use poplar_core::mascot::state::{Mascot, Pose};
+use poplar_core::metrics::{Metrics, Sample};
 use poplar_core::product::DISPLAY_NAME;
 use poplar_core::settings::Choice;
 use poplar_win32::process::{self, SingleInstance};
@@ -31,7 +30,7 @@ pub(crate) fn run() -> Result<(), Error> {
         return Ok(());
     };
 
-    let mut app = App::new(Window::create(resource::TRAY_ICON)?, config_file::load())?;
+    let mut app = App::new(Window::create()?, config_file::load())?;
     app.start()?;
 
     if let Some(error) = awareness {
@@ -71,7 +70,7 @@ enum Activity {
     Sample,
     /// Drawing and presenting the mascot and scheduling its next frame.
     Animation,
-    /// Adding the tray icon.
+    /// Adding the tray icon or changing what it shows.
     TrayIcon,
     /// Showing the tray menu.
     TrayMenu,
@@ -167,8 +166,7 @@ impl App {
         self.window.show()?;
 
         // Explorer may not be running yet at logon; TaskbarCreated adds the icon later.
-        self.refresh_tooltip();
-        let added = self.window.show_tray_icon();
+        let added = self.add_tray_icon();
         self.record(Activity::TrayIcon, added);
 
         self.window.set_timer(Timer::Sample, self.config.interval)?;
@@ -179,9 +177,16 @@ impl App {
 
     fn handle(&mut self, event: Event) -> Flow {
         let (activity, outcome) = match event {
-            Event::Timer(Timer::Sample) => (Activity::Sample, self.sample()),
+            Event::Timer(Timer::Sample) => {
+                let sampled = self.sample();
+                self.record(Activity::Sample, sampled);
+
+                // After the redraw, so that one shell call carries both pose and figures.
+                (Activity::TrayIcon, self.update_tray_icon())
+            }
             Event::Timer(Timer::Frame) => {
                 self.animate();
+                self.animate_tray_icon();
 
                 return Flow::Continue;
             }
@@ -194,7 +199,7 @@ impl App {
             Event::Menu(MenuCommand::Setting(choice)) => (Activity::Settings, self.choose(choice)),
             Event::Menu(MenuCommand::Exit) => return Flow::Exit,
             Event::DisplayChanged => (Activity::Layout, self.relayout()),
-            Event::TaskbarCreated => (Activity::TrayIcon, self.window.show_tray_icon()),
+            Event::TaskbarCreated => (Activity::TrayIcon, self.add_tray_icon()),
         };
 
         self.record(activity, outcome);
@@ -235,6 +240,33 @@ impl App {
         let scheduled = self.window.set_timer(Timer::Frame, wait);
 
         self.record(Activity::Animation, shown.and(scheduled));
+    }
+
+    /// The pose the mascot is in, which the tray icon shows too.
+    fn pose(&self) -> Pose {
+        self.mascot.frame(self.clock()).pose
+    }
+
+    fn add_tray_icon(&mut self) -> Result<(), Error> {
+        let tooltip = tooltip(&self.metrics.latest(), self.problem());
+
+        self.window.add_tray_icon(self.pose(), &tooltip)
+    }
+
+    /// Brings the tray icon up to date with the latest sample, also after a failure.
+    fn update_tray_icon(&mut self) -> Result<(), Error> {
+        let tooltip = tooltip(&self.metrics.latest(), self.problem());
+
+        self.window.update_tray_icon(self.pose(), &tooltip)
+    }
+
+    /// Shows the mascot's pose on the tray icon.
+    fn animate_tray_icon(&mut self) {
+        // Success is not recorded: it may only mean that an earlier failure is keeping frames
+        // from being sent, which the next sample's update settles.
+        if let Err(error) = self.window.set_tray_pose(self.pose()) {
+            self.report(Activity::TrayIcon, &error);
+        }
     }
 
     /// Modal: returns when the menu closes. The choice arrives as a later event.
@@ -315,25 +347,57 @@ impl App {
         self.refresh_tooltip();
     }
 
+    /// Shows a change of the current problem at once, rather than with the next sample.
     fn refresh_tooltip(&mut self) {
-        let text = match self.problem() {
-            Some(problem) => format!("{DISPLAY_NAME}\n{problem}"),
-            None => DISPLAY_NAME.to_owned(),
-        };
+        let tooltip = tooltip(&self.metrics.latest(), self.problem());
 
-        // Fails while the icon is not added yet; the new text is kept and used when it is.
-        // The tooltip is also where failures are reported, so there is nowhere else to go.
+        // Recording a failure here would come straight back to this function. The next
+        // sample's update tries again and records how that went.
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "the text is kept for the next add"
+            reason = "the next sample's update tries again and records the outcome"
         )]
-        let _ = self.window.set_tray_tooltip(&text);
+        let _ = self.window.set_tray_tooltip(&tooltip);
+    }
+}
+
+/// The tray tooltip: the program's name, the load, and what is wrong, if anything.
+///
+/// Each figure has a line of its own, so that the name is always the longest line and the
+/// tooltip keeps its width while the figures change.
+fn tooltip(sample: &Sample, problem: Option<&str>) -> String {
+    let (cpu, ram) = (sample.cpu, sample.memory.used);
+    let usage = format!("{DISPLAY_NAME}\nCPU {cpu}\nRAM {ram}");
+
+    match problem {
+        Some(problem) => format!("{usage}\n{problem}"),
+        None => usage,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use poplar_core::metrics::memory::MemoryUsage;
+    use poplar_core::metrics::Percent;
+
+    #[test]
+    fn tooltip_shows_the_load_and_then_the_problem() {
+        let sample = Sample {
+            cpu: Percent::new(12.4),
+            memory: MemoryUsage {
+                used: Percent::new(47.6),
+                ..MemoryUsage::default()
+            },
+            ..Sample::default()
+        };
+
+        assert_eq!(tooltip(&sample, None), "Poplar Watch\nCPU 12%\nRAM 48%");
+        assert_eq!(
+            tooltip(&sample, Some("counters failed")),
+            "Poplar Watch\nCPU 12%\nRAM 48%\ncounters failed"
+        );
+    }
 
     #[test]
     fn a_success_clears_only_the_failure_of_its_own_activity() {

@@ -6,6 +6,7 @@ pub mod history;
 pub mod memory;
 pub mod network;
 
+use std::fmt;
 use std::time::Duration;
 
 use cpu::{CpuMeter, CpuTimes};
@@ -43,6 +44,13 @@ impl Percent {
     #[must_use]
     pub fn fraction(self) -> f32 {
         self.0 / 100.0
+    }
+}
+
+/// Whole percent, as the HUD and the tray tooltip show it: `48%`.
+impl fmt::Display for Percent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:.0}%", self.0)
     }
 }
 
@@ -109,6 +117,12 @@ mod tests {
         assert!((Percent::new(140.0).value() - 100.0).abs() < f32::EPSILON);
         assert!(Percent::new(-3.0).value().abs() < f32::EPSILON);
         assert!(Percent::new(f32::NAN).value().abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn percent_reads_as_a_whole_number() {
+        assert_eq!(Percent::new(47.6).to_string(), "48%");
+        assert_eq!(Percent::ZERO.to_string(), "0%");
     }
 
     #[test]

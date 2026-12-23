@@ -1,11 +1,13 @@
 //! The beaver mascot.
 //!
 //! A state machine driven by CPU samples and the clock (`state`), the timing rules of its
-//! animation (`animation`), its pre-drawn frames (`sprites`), and how one frame is put on the
-//! canvas (`compose`). None of it touches Windows.
+//! animation (`animation`), its pre-drawn frames (`sprites`), how one frame is put on the
+//! canvas (`compose`), and its small version for the notification area (`icon`). None of it
+//! touches Windows.
 
 pub mod animation;
 pub mod compose;
+pub mod icon;
 pub mod sprites;
 pub mod state;
 

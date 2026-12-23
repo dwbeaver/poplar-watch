@@ -33,6 +33,12 @@ impl Baked {
 
         resample(self.alpha, self.width, (0.0, 0.0), factor, width, height)
     }
+
+    /// The square of the mask that starts at `origin`, in baked pixels, and is `side` pixels
+    /// wide at `factor` times its baked size. Past the mask's edges it is transparent.
+    pub(crate) fn cropped(self, origin: (f32, f32), factor: f32, side: usize) -> Mask {
+        resample(self.alpha, self.width, origin, factor, side, side)
+    }
 }
 
 /// The baked frames of one branch stage.
@@ -41,6 +47,29 @@ pub(crate) struct BakedColumn {
     closed: Baked,
     open: Baked,
     silhouette: Baked,
+}
+
+/// The baked art and filled silhouette of `pose`.
+pub(crate) fn baked(pose: Pose) -> (Baked, Baked) {
+    match pose {
+        Pose::Eating(stage, mouth) => {
+            let column = EATING[stage.index()];
+
+            let art = match mouth {
+                Mouth::Closed => column.closed,
+                Mouth::Open => column.open,
+            };
+
+            (art, column.silhouette)
+        }
+        Pose::Gulp => (GULP, GULP_SILHOUETTE),
+        Pose::Reach => (REACH, REACH_SILHOUETTE),
+        Pose::Lift => (LIFT, LIFT_SILHOUETTE),
+        Pose::Drowsy => (DROWSY, DROWSY_SILHOUETTE),
+        Pose::Lying => (SETTLING, SETTLING_SILHOUETTE),
+        Pose::Asleep => (ASLEEP, ASLEEP_SILHOUETTE),
+        Pose::AsleepInhale => (ASLEEP_INHALE, ASLEEP_INHALE_SILHOUETTE),
+    }
 }
 
 fn scaled_len(len: usize, factor: f32) -> usize {
@@ -55,7 +84,9 @@ pub(crate) struct Figure {
 }
 
 impl Figure {
-    fn scaled(art: Baked, silhouette: Baked, factor: f32) -> Self {
+    fn scaled(pose: Pose, factor: f32) -> Self {
+        let (art, silhouette) = baked(pose);
+
         Self {
             art: art.scaled(factor),
             silhouette: silhouette.scaled(factor),
@@ -92,7 +123,7 @@ impl SpriteSet {
     #[must_use]
     pub fn new(cell_px: f32) -> Self {
         let factor = cell_px / BAKED_CELL;
-        let figure = |art: Baked, silhouette: Baked| Figure::scaled(art, silhouette, factor);
+        let figure = |pose: Pose| Figure::scaled(pose, factor);
 
         Self {
             factor,
@@ -101,13 +132,13 @@ impl SpriteSet {
                 open: column.open.scaled(factor),
                 silhouette: column.silhouette.scaled(factor),
             }),
-            gulp: figure(GULP, GULP_SILHOUETTE),
-            reach: figure(REACH, REACH_SILHOUETTE),
-            lift: figure(LIFT, LIFT_SILHOUETTE),
-            drowsy: figure(DROWSY, DROWSY_SILHOUETTE),
-            lying: figure(SETTLING, SETTLING_SILHOUETTE),
-            asleep: figure(ASLEEP, ASLEEP_SILHOUETTE),
-            asleep_inhale: figure(ASLEEP_INHALE, ASLEEP_INHALE_SILHOUETTE),
+            gulp: figure(Pose::Gulp),
+            reach: figure(Pose::Reach),
+            lift: figure(Pose::Lift),
+            drowsy: figure(Pose::Drowsy),
+            lying: figure(Pose::Lying),
+            asleep: figure(Pose::Asleep),
+            asleep_inhale: figure(Pose::AsleepInhale),
             resting: RESTING.scaled(factor),
         }
     }
@@ -142,29 +173,11 @@ impl SpriteSet {
 mod tests {
     use super::*;
 
-    fn every_pose() -> Vec<Pose> {
-        let eating = (1..=5)
-            .filter_map(Stage::new)
-            .flat_map(|stage| [Mouth::Closed, Mouth::Open].map(|mouth| Pose::Eating(stage, mouth)));
-
-        eating
-            .chain([
-                Pose::Gulp,
-                Pose::Reach,
-                Pose::Lift,
-                Pose::Drowsy,
-                Pose::Lying,
-                Pose::Asleep,
-                Pose::AsleepInhale,
-            ])
-            .collect()
-    }
-
     #[test]
     fn sprites_scale_to_the_cell_size() {
         let sprites = SpriteSet::new(80.0);
 
-        for pose in every_pose() {
+        for pose in Pose::ALL {
             let (art, silhouette) = sprites.of(pose);
 
             assert_eq!(art.width(), 80, "{pose:?}");
@@ -176,7 +189,7 @@ mod tests {
     fn every_silhouette_covers_its_art_and_fills_its_holes() {
         let sprites = SpriteSet::new(240.0);
 
-        for pose in every_pose() {
+        for pose in Pose::ALL {
             let (art, silhouette) = sprites.of(pose);
             let (art, silhouette) = (art.pixels(), silhouette.pixels());
 

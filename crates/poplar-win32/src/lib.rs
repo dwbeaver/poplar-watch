@@ -10,6 +10,7 @@ pub mod autostart;
 pub mod counters;
 pub mod dpi;
 pub mod gdiplus;
+mod icon;
 pub mod process;
 pub mod surface;
 pub mod tray;

@@ -80,7 +80,7 @@ impl Mouth {
 
 /// Which image of the beaver a frame shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Pose {
+pub enum Pose {
     Eating(Stage, Mouth),
     Gulp,
     Reach,
@@ -93,6 +93,43 @@ pub(crate) enum Pose {
 }
 
 impl Pose {
+    /// Every pose, each at the place `index` gives it.
+    pub const ALL: [Self; 17] = [
+        Self::Eating(Stage(1), Mouth::Closed),
+        Self::Eating(Stage(1), Mouth::Open),
+        Self::Eating(Stage(2), Mouth::Closed),
+        Self::Eating(Stage(2), Mouth::Open),
+        Self::Eating(Stage(3), Mouth::Closed),
+        Self::Eating(Stage(3), Mouth::Open),
+        Self::Eating(Stage(4), Mouth::Closed),
+        Self::Eating(Stage(4), Mouth::Open),
+        Self::Eating(Stage(5), Mouth::Closed),
+        Self::Eating(Stage(5), Mouth::Open),
+        Self::Gulp,
+        Self::Reach,
+        Self::Lift,
+        Self::Drowsy,
+        Self::Lying,
+        Self::Asleep,
+        Self::AsleepInhale,
+    ];
+
+    /// The pose's place in `ALL`, for tables with one entry per pose.
+    #[must_use]
+    pub fn index(self) -> usize {
+        match self {
+            Self::Eating(stage, Mouth::Closed) => stage.index() * 2,
+            Self::Eating(stage, Mouth::Open) => stage.index() * 2 + 1,
+            Self::Gulp => 10,
+            Self::Reach => 11,
+            Self::Lift => 12,
+            Self::Drowsy => 13,
+            Self::Lying => 14,
+            Self::Asleep => 15,
+            Self::AsleepInhale => 16,
+        }
+    }
+
     /// Whether the beaver sits in the full cell, rather than lying beside the branch.
     pub(crate) fn is_sitting(self) -> bool {
         match self {
@@ -105,7 +142,7 @@ impl Pose {
 /// Everything needed to draw one frame of the mascot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
-    pub(crate) pose: Pose,
+    pub pose: Pose,
     /// The rising letters, while asleep.
     pub letters: Option<[Letter; 3]>,
 }
@@ -351,6 +388,13 @@ mod tests {
         assert_eq!(Stage::new(0), None);
         assert_eq!(Stage::new(6), None);
         assert_eq!(Stage::new(5).map(Stage::index), Some(4));
+    }
+
+    #[test]
+    fn every_pose_is_listed_at_its_index() {
+        for (place, pose) in Pose::ALL.into_iter().enumerate() {
+            assert_eq!(pose.index(), place, "{pose:?}");
+        }
     }
 
     #[test]

@@ -1,27 +1,32 @@
 //! The notification-area icon and its right-click menu. Only `Window` uses this module: the
 //! window owns its icon, so the icon can never outlive the window it reports to.
+//!
+//! Every change of the icon is a synchronous call into Explorer, which costs both processes
+//! time and blocks while Explorer hangs. So only what differs from what Explorer already
+//! shows is sent, and after a failure nothing is until the next `TrayIcon::update`.
 
 use std::ops::RangeInclusive;
-use std::ptr;
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, NOTIFY_ICON_MESSAGE,
+    NOTIFYICONDATAW, NOTIFY_ICON_DATA_FLAGS, NOTIFY_ICON_MESSAGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    LoadImageW, PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, HMENU, IMAGE_ICON,
-    LR_DEFAULTCOLOR, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, SM_CXSMICON, TPM_RIGHTBUTTON, WM_NULL,
+    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW,
+    SetForegroundWindow, TrackPopupMenu, HMENU, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXSMICON, TPM_RIGHTBUTTON,
+    WM_NULL,
 };
 
+use crate::icon::Icon;
 use crate::window::{MenuCommand, WM_TRAY};
 use crate::{dpi, os, struct_size, Error};
 use poplar_core::config::Config;
+use poplar_core::mascot::icon;
+use poplar_core::mascot::state::Pose;
 use poplar_core::settings::{Choice, Group};
 
 /// Identifies this icon among the window's icons; there is only one.
@@ -32,10 +37,10 @@ const TIP_LEN: usize = 128;
 
 /// Tooltip text in the fixed buffer the shell takes, cut to fit and always terminated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Tooltip([u16; TIP_LEN]);
+struct Tooltip([u16; TIP_LEN]);
 
 impl Tooltip {
-    pub(super) fn new(text: &str) -> Self {
+    fn new(text: &str) -> Self {
         let mut units = [0; TIP_LEN];
 
         // The last unit stays 0 as the terminator.
@@ -47,109 +52,182 @@ impl Tooltip {
     }
 }
 
-/// The tray icon's image, loaded once from the executable's resources and destroyed on drop.
-/// The shell keeps its own copy of what it was given, so this only has to live as long as
-/// the icon may still be added or changed.
-#[derive(Debug)]
-pub(super) struct Icon(HICON);
-
-impl Icon {
-    /// Loads icon group `resource` of the executable at the small-icon size for the primary
-    /// monitor's DPI, picking the closest image in the group.
-    pub(super) fn load(resource: u16) -> Result<Self, Error> {
-        let dpi = dpi::primary_monitor_dpi()?;
-
-        // SAFETY: takes plain values only. A DPI the call rejects yields 0, which makes
-        // LoadImageW use the image's own size instead.
-        let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) };
-
-        // SAFETY: a null name asks for the executable's own module, which lives as long as
-        // the process.
-        let module = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(os("GetModuleHandleW"))?;
-
-        // MAKEINTRESOURCEW: an integer id passed in place of a name pointer.
-        let name = PCWSTR(ptr::without_provenance(usize::from(resource)));
-
-        // SAFETY: `module` is this executable, and `name` is an integer id the call never
-        // dereferences. Without LR_SHARED the icon is a private copy, owned by the new value.
-        let image = unsafe { LoadImageW(module, name, IMAGE_ICON, side, side, LR_DEFAULTCOLOR) }
-            .map_err(os("LoadImageW"))?;
-
-        Ok(Self(HICON(image.0)))
-    }
-}
-
-impl Drop for Icon {
-    fn drop(&mut self) {
-        // SAFETY: the icon was loaded by `Icon::load` without LR_SHARED, so it is ours to
-        // destroy, and it is destroyed exactly once, here.
-        let destroyed = unsafe { DestroyIcon(self.0) };
-
-        // Only an invalid handle makes this fail, which ownership rules out.
-        debug_assert!(destroyed.is_ok(), "DestroyIcon failed");
-    }
-}
-
-/// Adds the icon for `hwnd` to the notification area, also again after Explorer restarts.
-pub(super) fn add(hwnd: HWND, icon: &Icon, tooltip: Tooltip) -> Result<(), Error> {
-    notify(
-        hwnd,
-        Some(icon),
-        tooltip,
-        NIM_ADD,
-        "Shell_NotifyIconW(NIM_ADD)",
-    )
-}
-
-pub(super) fn set_tooltip(hwnd: HWND, icon: &Icon, tooltip: Tooltip) -> Result<(), Error> {
-    notify(
-        hwnd,
-        Some(icon),
-        tooltip,
-        NIM_MODIFY,
-        "Shell_NotifyIconW(NIM_MODIFY)",
-    )
-}
-
-pub(super) fn remove(hwnd: HWND) -> Result<(), Error> {
-    notify(
-        hwnd,
-        None,
-        Tooltip::new(""),
-        NIM_DELETE,
-        "Shell_NotifyIconW(NIM_DELETE)",
-    )
-}
-
-/// `icon` is `None` only for `NIM_DELETE`, which ignores it.
-fn notify(
-    hwnd: HWND,
-    icon: Option<&Icon>,
+/// What the tray icon shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Content {
+    pose: Pose,
     tooltip: Tooltip,
-    message: NOTIFY_ICON_MESSAGE,
-    call: &'static str,
-) -> Result<(), Error> {
-    let (flags, icon) = match icon {
-        Some(icon) => (NIF_ICON | NIF_MESSAGE | NIF_TIP, icon.0),
-        None => (NIF_MESSAGE | NIF_TIP, HICON::default()),
-    };
+}
 
-    let data = NOTIFYICONDATAW {
+impl Content {
+    /// The parts to send so that an icon showing `self` shows `wanted`.
+    fn changes_to(&self, wanted: &Self) -> NOTIFY_ICON_DATA_FLAGS {
+        let mut changes = NOTIFY_ICON_DATA_FLAGS::default();
+
+        if self.pose != wanted.pose {
+            changes |= NIF_ICON;
+        }
+
+        if self.tooltip != wanted.tooltip {
+            changes |= NIF_TIP;
+        }
+
+        changes
+    }
+}
+
+/// The tray icon: the beaver in the mascot's current pose, and a tooltip.
+#[derive(Debug)]
+pub(super) struct TrayIcon {
+    /// The image of every pose, at the pose's index. The shell keeps its own copy of the one
+    /// it was given last.
+    images: Vec<Icon>,
+    /// What the shell last accepted. `None` until the icon is added, and after a failed call,
+    /// when there is no telling what it shows or whether it is still there.
+    shown: Option<Content>,
+}
+
+impl TrayIcon {
+    /// Paints the images at the small-icon size for the primary monitor's DPI. The icon
+    /// itself appears with `add`.
+    pub(super) fn new() -> Result<Self, Error> {
+        let side = small_icon_side()?;
+
+        let images = Pose::ALL
+            .into_iter()
+            .map(|pose| Icon::new(&icon::paint(pose, side)))
+            .collect::<Result<_, _>>()?;
+
+        Ok(Self {
+            images,
+            shown: None,
+        })
+    }
+
+    /// Adds the icon for `hwnd` to the notification area, also again after Explorer restarts.
+    pub(super) fn add(&mut self, hwnd: HWND, pose: Pose, tooltip: &str) -> Result<(), Error> {
+        let content = Content {
+            pose,
+            tooltip: Tooltip::new(tooltip),
+        };
+
+        self.send(hwnd, NIM_ADD, NIF_ICON | NIF_MESSAGE | NIF_TIP, &content)
+    }
+
+    /// Brings the icon up to date. After a failure this is what tries again, with everything
+    /// the icon shows, so success means the shell shows just this.
+    pub(super) fn update(&mut self, hwnd: HWND, pose: Pose, tooltip: &str) -> Result<(), Error> {
+        let wanted = Content {
+            pose,
+            tooltip: Tooltip::new(tooltip),
+        };
+
+        self.show(hwnd, &wanted)
+    }
+
+    /// Changes the image alone. Does nothing until the icon is added, or after a failure.
+    pub(super) fn set_pose(&mut self, hwnd: HWND, pose: Pose) -> Result<(), Error> {
+        let Some(shown) = self.shown else {
+            return Ok(());
+        };
+
+        self.show(hwnd, &Content { pose, ..shown })
+    }
+
+    /// Changes the tooltip alone. Does nothing until the icon is added, or after a failure.
+    pub(super) fn set_tooltip(&mut self, hwnd: HWND, tooltip: &str) -> Result<(), Error> {
+        let Some(shown) = self.shown else {
+            return Ok(());
+        };
+
+        let tooltip = Tooltip::new(tooltip);
+
+        self.show(hwnd, &Content { tooltip, ..shown })
+    }
+
+    /// Sends what the shell does not show yet of `wanted`, if anything.
+    fn show(&mut self, hwnd: HWND, wanted: &Content) -> Result<(), Error> {
+        let changes = match &self.shown {
+            Some(shown) => shown.changes_to(wanted),
+            None => NIF_ICON | NIF_TIP,
+        };
+
+        if changes == NOTIFY_ICON_DATA_FLAGS::default() {
+            return Ok(());
+        }
+
+        self.send(hwnd, NIM_MODIFY, changes, wanted)
+    }
+
+    /// Sends the parts of `content` that `flags` names, and remembers whether the shell now
+    /// shows it.
+    fn send(
+        &mut self,
+        hwnd: HWND,
+        message: NOTIFY_ICON_MESSAGE,
+        flags: NOTIFY_ICON_DATA_FLAGS,
+        content: &Content,
+    ) -> Result<(), Error> {
+        let data = NOTIFYICONDATAW {
+            uFlags: flags,
+            uCallbackMessage: WM_TRAY,
+            hIcon: self.images[content.pose.index()].handle(),
+            szTip: content.tooltip.0,
+            ..identified(hwnd)
+        };
+
+        let sent = notify(message, &data);
+        self.shown = sent.is_ok().then_some(*content);
+
+        sent
+    }
+}
+
+/// Side of a small icon on the primary monitor, in pixels.
+fn small_icon_side() -> Result<usize, Error> {
+    const CALL: &str = "GetSystemMetricsForDpi";
+
+    let dpi = dpi::primary_monitor_dpi()?;
+
+    // SAFETY: takes plain values only.
+    let side = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) };
+
+    if side == 0 {
+        return Err(Error::last_os(CALL));
+    }
+
+    usize::try_from(side).map_err(|source| Error::Oversized { call: CALL, source })
+}
+
+/// Takes the icon of `hwnd` out of the notification area.
+pub(super) fn remove(hwnd: HWND) -> Result<(), Error> {
+    notify(NIM_DELETE, &identified(hwnd))
+}
+
+/// Notification data that names the icon of `hwnd` and nothing else.
+fn identified(hwnd: HWND) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
         cbSize: struct_size::<NOTIFYICONDATAW>(),
         hWnd: hwnd,
         uID: ICON_ID,
-        uFlags: flags,
-        uCallbackMessage: WM_TRAY,
-        hIcon: icon,
-        szTip: tooltip.0,
         ..Default::default()
-    };
+    }
+}
 
-    // SAFETY: `data` is a fully initialised local that outlives the call, and the shell only
-    // reads it. A window handle that has gone stale makes the call fail, not misbehave.
-    if unsafe { Shell_NotifyIconW(message, &raw const data) }.as_bool() {
+fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> Result<(), Error> {
+    // SAFETY: `data` is a fully initialised structure that outlives the call, and the shell
+    // only reads it. A window or icon handle that has gone stale makes the call fail, not
+    // misbehave.
+    if unsafe { Shell_NotifyIconW(message, data) }.as_bool() {
         return Ok(());
     }
+
+    let call = match message {
+        NIM_ADD => "Shell_NotifyIconW(NIM_ADD)",
+        NIM_MODIFY => "Shell_NotifyIconW(NIM_MODIFY)",
+        NIM_DELETE => "Shell_NotifyIconW(NIM_DELETE)",
+        _ => "Shell_NotifyIconW",
+    };
 
     // Shell_NotifyIconW does not set a last error.
     Err(Error::Os {
@@ -317,6 +395,54 @@ impl Drop for PopupMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn content(pose: Pose, tooltip: &str) -> Content {
+        Content {
+            pose,
+            tooltip: Tooltip::new(tooltip),
+        }
+    }
+
+    #[test]
+    fn only_what_changed_is_sent() {
+        let shown = content(Pose::Gulp, "CPU 1%");
+
+        let flags = |pose, tooltip| shown.changes_to(&content(pose, tooltip));
+
+        assert_eq!(flags(Pose::Gulp, "CPU 1%"), NOTIFY_ICON_DATA_FLAGS(0));
+        assert_eq!(flags(Pose::Reach, "CPU 1%"), NIF_ICON);
+        assert_eq!(flags(Pose::Gulp, "CPU 2%"), NIF_TIP);
+        assert_eq!(flags(Pose::Reach, "CPU 2%"), NIF_ICON | NIF_TIP);
+    }
+
+    #[test]
+    fn after_a_failure_only_an_update_calls_the_shell_again() -> Result<(), Error> {
+        // The shell has no icon of a null window, so every call that reaches it fails.
+        let nobody = HWND::default();
+        let refused = |outcome| matches!(outcome, Err(Error::Os { .. }));
+
+        let mut tray = TrayIcon::new()?;
+        tray.shown = Some(content(Pose::Gulp, "a"));
+
+        // Nothing changes, so nothing is sent.
+        tray.set_pose(nobody, Pose::Gulp)?;
+        assert!(refused(tray.set_pose(nobody, Pose::Reach)));
+
+        tray.set_pose(nobody, Pose::Lift)?;
+        tray.set_tooltip(nobody, "b")?;
+        assert!(refused(tray.update(nobody, Pose::Lift, "b")));
+
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_is_sent_before_the_icon_is_added() -> Result<(), Error> {
+        let mut tray = TrayIcon::new()?;
+
+        tray.set_pose(HWND::default(), Pose::Reach)?;
+
+        tray.set_tooltip(HWND::default(), "b")
+    }
 
     #[test]
     fn tooltip_is_cut_and_stays_terminated() {

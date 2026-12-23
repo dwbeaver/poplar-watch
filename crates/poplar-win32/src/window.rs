@@ -31,10 +31,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::surface::Surface;
-use crate::tray::{self, Tooltip};
+use crate::tray::{self, TrayIcon};
 use crate::{dpi, os, struct_size, Error};
 use poplar_core::config::Config;
 use poplar_core::layout::ScreenRect;
+use poplar_core::mascot::state::Pose;
 use poplar_core::product::DISPLAY_NAME;
 use poplar_core::settings::{Choice, Group};
 
@@ -184,24 +185,21 @@ pub struct Window {
     /// rather than a `Box` so that moving `Window` never asserts unique access to the inbox
     /// while the window procedure holds the same address.
     inbox: NonNull<Inbox>,
-    /// The tray icon's image. Fields drop after `Window::drop` has destroyed the window,
-    /// which removes the icon from the notification area, so the image is never destroyed
-    /// while the shell uses it.
-    tray_icon: tray::Icon,
-    /// The tray icon's current tooltip, kept to re-add the icon after Explorer restarts.
-    tooltip: Cell<Tooltip>,
+    /// The tray icon and its images. Fields drop after `Window::drop` has destroyed the
+    /// window, which removes the icon from the notification area, so no image is ever
+    /// destroyed while the shell uses it.
+    tray_icon: TrayIcon,
 }
 
 impl Window {
-    /// Creates the window, hidden and empty. `tray_icon` is the id of the icon group
-    /// resource in the executable that the tray icon shows.
+    /// Creates the window, hidden and empty, and paints the tray icon's images.
     ///
     /// # Errors
     ///
     /// Returns the [`Error`] of the Win32 call that failed.
-    pub fn create(tray_icon: u16) -> Result<Self, Error> {
-        // Loaded before the window exists, so a failure leaves no window behind.
-        let tray_icon = tray::Icon::load(tray_icon)?;
+    pub fn create() -> Result<Self, Error> {
+        // Painted before the window exists, so a failure leaves no window behind.
+        let tray_icon = TrayIcon::new()?;
 
         // SAFETY: a null name asks for the executable's own module, which lives as long as
         // the process.
@@ -273,7 +271,6 @@ impl Window {
             hwnd,
             inbox,
             tray_icon,
-            tooltip: Cell::new(Tooltip::new("")),
         })
     }
 
@@ -298,6 +295,7 @@ impl Window {
 
     /// Waits for the next event, running the message loop as needed. `None` once the
     /// window has been destroyed and the quit message arrived.
+    #[must_use]
     pub fn next_event(&self) -> Option<Event> {
         loop {
             if let Some(event) = self.inbox().pop() {
@@ -430,24 +428,44 @@ impl Window {
         .map_err(os("UpdateLayeredWindow"))
     }
 
-    /// Adds the tray icon, also again after Explorer restarts.
+    /// Adds the tray icon, also again after Explorer restarts. Tooltip text beyond what
+    /// Windows shows is cut, here and in the methods below.
     ///
     /// # Errors
     ///
     /// Returns the [`Error`] of the Win32 call that failed.
-    pub fn show_tray_icon(&self) -> Result<(), Error> {
-        tray::add(self.live()?, &self.tray_icon, self.tooltip.get())
+    pub fn add_tray_icon(&mut self, pose: Pose, tooltip: &str) -> Result<(), Error> {
+        self.tray_icon.add(self.live()?, pose, tooltip)
     }
 
-    /// Changes the tray icon's tooltip. Text beyond what Windows shows is cut.
+    /// Makes the tray icon show `pose` and `tooltip`, with one shell call at most. Unlike the
+    /// setters below it tries again after a failure, and the call can block while Explorer
+    /// hangs, so this belongs on samples and not on animation frames.
     ///
     /// # Errors
     ///
     /// Returns the [`Error`] of the Win32 call that failed.
-    pub fn set_tray_tooltip(&self, text: &str) -> Result<(), Error> {
-        self.tooltip.set(Tooltip::new(text));
+    pub fn update_tray_icon(&mut self, pose: Pose, tooltip: &str) -> Result<(), Error> {
+        self.tray_icon.update(self.live()?, pose, tooltip)
+    }
 
-        tray::set_tooltip(self.live()?, &self.tray_icon, self.tooltip.get())
+    /// Changes the tray icon's image. Until the icon is added, and after a failure until
+    /// `update_tray_icon` succeeds, this does nothing and returns `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the Win32 call that failed.
+    pub fn set_tray_pose(&mut self, pose: Pose) -> Result<(), Error> {
+        self.tray_icon.set_pose(self.live()?, pose)
+    }
+
+    /// Changes the tray icon's tooltip, under the same conditions as `set_tray_pose`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Error`] of the Win32 call that failed.
+    pub fn set_tray_tooltip(&mut self, tooltip: &str) -> Result<(), Error> {
+        self.tray_icon.set_tooltip(self.live()?, tooltip)
     }
 
     /// Shows the tray menu and returns once it closes; see `tray::show_menu`.

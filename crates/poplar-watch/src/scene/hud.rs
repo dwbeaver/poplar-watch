@@ -61,10 +61,10 @@ impl Hud {
         let memory = sample.memory;
 
         let cpu = self.section(graphics, origin, layout.cpu, GAUGE, "CPU")?;
-        self.value(graphics, cpu, format_args!("{:.0}%", sample.cpu.value()))?;
+        self.value(graphics, cpu, format_args!("{}", sample.cpu))?;
 
         let ram = self.section(graphics, origin, layout.ram, LAYERS, "RAM")?;
-        self.value(graphics, ram, format_args!("{:.0}%", memory.used.value()))?;
+        self.value(graphics, ram, format_args!("{}", memory.used))?;
 
         self.section(graphics, origin, layout.net, GLOBE, "NET")?;
 

@@ -157,6 +157,17 @@ pub fn flatten(pixels: &mut [u32], background: Rgb) {
     }
 }
 
+/// Turns premultiplied pixels into ones with straight alpha, the form icons are made from.
+pub(crate) fn unpremultiply(pixels: &mut [u32]) {
+    for pixel in pixels {
+        let [alpha, red, green, blue] = unpack(*pixel);
+
+        if alpha > 0.0 {
+            *pixel = pack(alpha, red / alpha, green / alpha, blue / alpha);
+        }
+    }
+}
+
 /// Packs premultiplied channels in 0.0..=1.0 into `0xAARRGGBB`.
 fn pack(alpha: f32, red: f32, green: f32, blue: f32) -> u32 {
     u32::from_be_bytes([alpha, red, green, blue].map(unit_to_byte))
@@ -284,6 +295,15 @@ mod tests {
         flatten(&mut pixels, background);
 
         assert_eq!(pixels, [0xFF00_00FF, 0xFFFF_FFFF, 0xFF80_80FF]);
+    }
+
+    #[test]
+    fn unpremultiplying_restores_the_colour_and_keeps_the_alpha() {
+        let mut pixels = [0x0000_0000, 0xFF12_3456, 0x8080_4000];
+
+        unpremultiply(&mut pixels);
+
+        assert_eq!(pixels, [0x0000_0000, 0xFF12_3456, 0x80FF_8000]);
     }
 
     #[test]
