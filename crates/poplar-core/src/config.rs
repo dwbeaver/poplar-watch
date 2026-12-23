@@ -1,7 +1,3 @@
-//! The widget's settings and how they are parsed from the text of `config.toml`. Every key is
-//! optional; keys left out keep their defaults. Finding and reading the file is the
-//! executable's job.
-
 use std::fmt;
 use std::time::Duration;
 
@@ -9,41 +5,27 @@ use serde::Deserialize;
 
 use crate::theme::{Rgb, Theme};
 
-/// Name of the settings file, which sits next to the executable.
 pub const FILE_NAME: &str = "config.toml";
 
-/// Sampling period limits. Faster than 250 ms costs CPU for no readable gain; slower than a
-/// minute makes the graph useless.
 const MIN_INTERVAL_MS: u64 = 250;
 const MAX_INTERVAL_MS: u64 = 60_000;
 
-/// Default sampling period: once a second, the usual pace for a system monitor.
 const DEFAULT_INTERVAL_MS: u64 = 1000;
 
-/// Default distance from the anchor corner, in DIPs: clear of the screen edge without
-/// drifting into the middle of the desktop.
 const DEFAULT_MARGIN: f32 = 24.0;
 
-/// Largest distance from the anchor corner, in DIPs: past any real desktop, yet small
-/// enough that the margin in pixels at any scale stays far inside `i32`.
 const MAX_MARGIN: f32 = 10_000.0;
 
-/// Which corner of the primary monitor's work area the widget sits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Anchor {
-    /// The top-left corner.
     TopLeft,
-    /// The top-right corner.
     TopRight,
-    /// The bottom-left corner.
     BottomLeft,
-    /// The bottom-right corner.
     BottomRight,
 }
 
 impl Anchor {
-    /// The value as `config.toml` spells it.
     #[must_use]
     pub fn key(self) -> &'static str {
         match self {
@@ -55,18 +37,12 @@ impl Anchor {
     }
 }
 
-/// The settings in effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
-    /// The corner the widget sits in.
     pub anchor: Anchor,
-    /// Horizontal distance from the anchor corner, in DIPs.
     pub margin_x: f32,
-    /// Vertical distance from the anchor corner, in DIPs.
     pub margin_y: f32,
-    /// Sampling period.
     pub interval: Duration,
-    /// The ink and outline colours.
     pub theme: Theme,
 }
 
@@ -82,7 +58,6 @@ impl Default for Config {
     }
 }
 
-/// The file as written: everything optional, nothing unknown.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -94,21 +69,14 @@ struct File {
     outline_color: Option<String>,
 }
 
-/// Why the text of `config.toml` was not used.
 #[derive(Debug)]
 pub enum ConfigError {
-    /// Not valid TOML, or a key or value the widget does not know.
     Syntax {
-        /// 1-based line of the problem, when the parser knows it.
         line: Option<usize>,
-        /// The parser's description, on one line.
         message: String,
     },
-    /// A colour that is not `#RRGGBB`.
     Color {
-        /// The key the colour was given for.
         key: &'static str,
-        /// The value as written.
         value: String,
     },
 }
@@ -137,16 +105,9 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
-    /// Parses the file's contents. Keys left out keep their defaults.
-    ///
-    /// # Errors
-    ///
-    /// `ConfigError::Syntax` for text that is not valid TOML or names an unknown key or
-    /// value, and `ConfigError::Color` for a colour that is not `#RRGGBB`.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let file: File = toml::from_str(text).map_err(|error| ConfigError::Syntax {
             line: error.span().map(|span| line_of(text, span.start)),
-            // One line, since it is shown as a tooltip line and a menu item.
             message: error
                 .message()
                 .split_whitespace()
@@ -177,7 +138,6 @@ impl Config {
         })
     }
 
-    /// Every setting as `config.toml` text, which `parse` reads back to the same `Config`.
     #[must_use]
     pub fn to_toml(&self) -> String {
         Key::ALL
@@ -186,9 +146,6 @@ impl Config {
             .collect()
     }
 
-    /// `text` with `keys` set to their values in `self`. Each key's line is rewritten in
-    /// place, so comments and every other key stay as written. Falls back to `to_toml` when
-    /// the result would not read back as `self`, such as for a key written in an unusual form.
     #[must_use]
     pub fn update_toml(&self, text: &str, keys: &[Key]) -> String {
         let mut missing = keys.to_vec();
@@ -220,7 +177,6 @@ impl Config {
     }
 }
 
-/// A key of `config.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Anchor,
@@ -252,14 +208,11 @@ impl Key {
         }
     }
 
-    /// `name = value` with the value this key has in `config`, without a line break.
     fn line(self, config: &Config) -> String {
         let name = self.name();
 
         match self {
             Self::Anchor => format!("{name} = \"{}\"", config.anchor.key()),
-            // `Debug` prints the shortest text that reads back as the same `f32`, always with
-            // a fraction or an exponent, so TOML reads it as a float.
             Self::MarginX => format!("{name} = {:?}", config.margin_x),
             Self::MarginY => format!("{name} = {:?}", config.margin_y),
             Self::Interval => format!("{name} = {}", config.interval.as_millis()),
@@ -268,7 +221,6 @@ impl Key {
         }
     }
 
-    /// Whether `line` assigns this key, such as `key = 1` or `  key=1`.
     fn is_assigned_by(self, line: &str) -> bool {
         line.trim_start()
             .strip_prefix(self.name())
@@ -276,7 +228,6 @@ impl Key {
     }
 }
 
-/// What follows the value on an assignment line: the spacing and comment, if any.
 fn after_value(line: &str) -> &str {
     let Some((_, value)) = line.split_once('=') else {
         return "";
@@ -298,11 +249,9 @@ fn after_value(line: &str) -> &str {
     value.get(end..).unwrap_or_default()
 }
 
-/// A margin as written, or `default`, limited to `0..=MAX_MARGIN`. NaN becomes 0.
 fn margin(value: Option<f32>, default: f32) -> f32 {
     let value = value.unwrap_or(default);
 
-    // `clamp` passes NaN through.
     if value.is_nan() {
         return 0.0;
     }
@@ -321,7 +270,6 @@ fn color(key: &'static str, value: Option<&str>, default: Rgb) -> Result<Rgb, Co
     })
 }
 
-/// 1-based line number of a byte offset.
 fn line_of(text: &str, offset: usize) -> usize {
     let before = text.get(..offset).unwrap_or(text);
 

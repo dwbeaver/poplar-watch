@@ -1,6 +1,3 @@
-//! poplar-watch: an ultra-light system monitor drawn straight onto the Windows desktop, with
-//! a beaver that gnaws faster as CPU load rises and sleeps when the machine is idle.
-
 #![windows_subsystem = "windows"]
 
 mod app;
@@ -23,8 +20,6 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    // Before anything can load a DLL. A failure stops the program rather than run it open
-    // to a DLL planted in its folder.
     poplar_win32::process::restrict_dll_search()?;
 
     match cli::parse(std::env::args_os().skip(1))? {

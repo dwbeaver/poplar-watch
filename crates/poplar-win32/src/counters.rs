@@ -1,6 +1,3 @@
-//! Reads the raw system counters the metrics are computed from. All of them are cheap
-//! user-mode calls that need no elevation: no WMI, no PDH, no driver.
-
 use std::ptr::{self, NonNull};
 
 use windows::Win32::Foundation::{FILETIME, NO_ERROR};
@@ -17,19 +14,11 @@ use poplar_core::metrics::memory::MemoryStatus;
 use poplar_core::metrics::network::NetTotals;
 use poplar_core::metrics::Reading;
 
-/// `IF_TYPE_SOFTWARE_LOOPBACK` from `ipifcons.h`.
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
 
-/// Bits of `InterfaceAndOperStatusFlags`: a physical adapter, and a filter driver layered on
-/// one. Filters mirror their adapter's traffic and would count it twice.
 const HARDWARE_INTERFACE: u8 = 0b01;
 const FILTER_INTERFACE: u8 = 0b10;
 
-/// Reads every counter at once.
-///
-/// # Errors
-///
-/// Returns the [`Error`] of the Win32 call that failed.
 pub fn read() -> Result<Reading, Error> {
     Ok(Reading {
         cpu: cpu_times()?,
@@ -79,7 +68,6 @@ fn memory_status() -> Result<MemoryStatus, Error> {
     })
 }
 
-/// `None` when the interface table cannot be read; the HUD then shows no traffic.
 fn network_totals() -> Option<NetTotals> {
     let table = InterfaceTable::read()?;
 
@@ -104,7 +92,6 @@ fn network_totals() -> Option<NetTotals> {
     Some(totals)
 }
 
-/// The interface table `GetIfTable2` allocates, freed on drop.
 struct InterfaceTable(NonNull<MIB_IF_TABLE2>);
 
 impl InterfaceTable {
@@ -129,9 +116,6 @@ impl InterfaceTable {
         let count = unsafe { (*table).NumEntries };
         let count = usize::try_from(count).unwrap_or(0);
 
-        // `Table` is declared with one element but is variable-length. The pointer is taken
-        // from the allocation itself, not from a reference to that one-element array, so it
-        // may cover every row.
         // SAFETY: a field projection on the live allocation; no reference is created.
         let first = unsafe { ptr::addr_of!((*table).Table) }.cast::<MIB_IF_ROW2>();
 

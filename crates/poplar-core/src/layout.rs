@@ -1,20 +1,11 @@
-//! Where everything goes: the widget's size and regions at a given scale, and where on
-//! screen it sits.
-//!
-//! The mascot cell is on the left and the HUD block on the right, with the cell centred
-//! vertically against the block.
-
 use crate::config::Anchor;
 use crate::mascot::{Extent, CELL_DIP};
 use crate::raster::{round_isize, Region};
 
-/// Clear border around everything drawn, in DIPs: room for the outline and antialiasing.
 const PAD: f32 = 4.0;
 
-/// Space between the mascot cell and the HUD block, in DIPs.
 const GAP: f32 = 4.0;
 
-/// A screen rectangle in physical pixels; `right` and `bottom` are exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenRect {
     pub left: i32,
@@ -23,36 +14,24 @@ pub struct ScreenRect {
     pub bottom: i32,
 }
 
-/// The widget's geometry at one scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Layout {
-    /// Pixels per DIP.
     pub scale: f32,
-    /// Size in pixels.
     pub width: usize,
     pub height: usize,
-    /// Pixels the mascot is drawn in, redrawn every animation frame.
     pub mascot: Region,
-    /// Pixels the HUD is drawn in, redrawn on each sample.
     pub hud: Region,
-    /// Top-left corner of the HUD block, in DIPs, on a whole pixel.
     pub block: (f32, f32),
-    /// Left edge of the mascot cell, in DIPs.
     pub cell_left: f32,
-    /// The mascot's ground line, in DIPs.
     pub ground: f32,
 }
 
 impl Layout {
-    /// Lays the widget out at `scale` pixels per DIP around a HUD block of `block` DIPs
-    /// (width, height), leaving room for everything the mascot draws around its cell.
     #[must_use]
     pub fn new(scale: f32, mascot: Extent, block: (f32, f32)) -> Self {
         let (block_width, block_height) = block;
         let centring = (block_height - CELL_DIP) / 2.0;
 
-        // Sleep letters can rise above the cell; the block moves down only if they would
-        // otherwise leave the window.
         let above_cell = (mascot.above - mascot.ground) * CELL_DIP;
         let block_top = snap(PAD + (above_cell - centring).max(0.0), scale);
 
@@ -87,7 +66,6 @@ impl Layout {
         }
     }
 
-    /// Size in pixels, as window calls take it.
     #[must_use]
     pub fn size(&self) -> (i32, i32) {
         let width = i32::try_from(self.width).unwrap_or(i32::MAX);
@@ -97,18 +75,14 @@ impl Layout {
     }
 }
 
-/// Pixels needed to hold `dips` at `scale`, rounded up.
 fn to_px(dips: f32, scale: f32) -> usize {
     usize::try_from(round_isize((dips * scale).ceil())).unwrap_or(0)
 }
 
-/// `dips` moved forward to the next whole pixel at `scale`, so lines drawn at whole-DIP
-/// offsets from it stay sharp at whole-number scales.
 fn snap(dips: f32, scale: f32) -> f32 {
     (dips * scale).ceil() / scale
 }
 
-/// A distance in DIPs as whole pixels at `scale`, saturating at the ends of `i32`.
 #[must_use]
 pub fn dips_to_px(dips: f32, scale: f32) -> i32 {
     let px = round_isize(dips * scale);
@@ -116,11 +90,6 @@ pub fn dips_to_px(dips: f32, scale: f32) -> i32 {
     i32::try_from(px).unwrap_or(if px < 0 { i32::MIN } else { i32::MAX })
 }
 
-/// Top-left corner for a widget of `size` pixels kept `margin` pixels from the `anchor`
-/// corner of `work`.
-///
-/// Saturates rather than overflowing, so an absurd margin puts the widget off screen instead
-/// of wrapping it round to the other side.
 #[must_use]
 pub fn place(anchor: Anchor, work: ScreenRect, size: (i32, i32), margin: (i32, i32)) -> (i32, i32) {
     let (width, height) = size;

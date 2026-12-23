@@ -112,6 +112,8 @@ too_long_first_doc_paragraph = "warn"
 
 # Opt-outs. Dependency versions are not ours to choose.
 multiple_crate_versions = "allow"
+# It only asks for doc comments, and this code has none.
+missing_errors_doc = "allow"
 
 # build.rs resamples full-size art; unoptimised it takes seconds, optimised a fraction.
 [profile.dev.build-override]

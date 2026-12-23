@@ -1,10 +1,3 @@
-//! The per-user sign-in start entry: the `poplar-watch` value under
-//! `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Nothing else in the
-//! registry is read or written.
-//!
-//! Whether the entry is right for the running executable is `poplar_core::autostart`'s
-//! business; this module only reads, writes and removes it.
-
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
@@ -15,19 +8,10 @@ use windows::Win32::System::Registry::{
 
 use crate::Error;
 
-/// The key Windows reads at sign-in to start the current user's programs.
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 
-/// The value this program owns under `RUN_KEY`. Task Manager's Startup tab lists the entry
-/// by this name, and an existing registration is only found again under it.
 const VALUE: PCWSTR = w!("poplar-watch");
 
-/// The stored entry, or `None` when there is none.
-///
-/// # Errors
-///
-/// Returns the [`Error`] of the registry call that failed, including when the value is not
-/// a string.
 pub fn stored() -> Result<Option<String>, Error> {
     let Some(key) = RunKey::open(KEY_QUERY_VALUE)? else {
         return Ok(None);
@@ -36,20 +20,10 @@ pub fn stored() -> Result<Option<String>, Error> {
     key.read()
 }
 
-/// Makes `command` the entry, creating or replacing it.
-///
-/// # Errors
-///
-/// Returns the [`Error`] of the registry call that failed.
 pub fn register(command: &str) -> Result<(), Error> {
     RunKey::create()?.write(command)
 }
 
-/// Removes the entry. Removing an entry that does not exist succeeds.
-///
-/// # Errors
-///
-/// Returns the [`Error`] of the registry call that failed.
 pub fn unregister() -> Result<(), Error> {
     let Some(key) = RunKey::open(KEY_SET_VALUE)? else {
         return Ok(());
@@ -58,11 +32,9 @@ pub fn unregister() -> Result<(), Error> {
     key.delete()
 }
 
-/// The open `Run` key, closed on drop.
 struct RunKey(HKEY);
 
 impl RunKey {
-    /// Opens the key with `access`; `None` when the key does not exist.
     fn open(access: REG_SAM_FLAGS) -> Result<Option<Self>, Error> {
         let mut key = HKEY::default();
 
@@ -79,7 +51,6 @@ impl RunKey {
         Ok(Some(Self(key)))
     }
 
-    /// Opens the key for writing, creating it if a fresh profile lacks it.
     fn create() -> Result<Self, Error> {
         let mut key = HKEY::default();
 
@@ -106,7 +77,6 @@ impl RunKey {
     }
 
     fn read(&self) -> Result<Option<String>, Error> {
-        // A REG_EXPAND_SZ entry comes back expanded, as Windows runs it.
         let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
         let mut bytes = 0_u32;
 
@@ -135,7 +105,6 @@ impl RunKey {
             source,
         };
 
-        // Never empty, so the pointer below is a real allocation.
         let length = usize::try_from(bytes)
             .map_err(oversized)?
             .div_ceil(2)
@@ -157,8 +126,6 @@ impl RunKey {
             )
         };
 
-        // A value replaced between the two calls with a longer one also lands here, as
-        // ERROR_MORE_DATA; the next read sees it.
         check(status, "RegGetValueW")?;
 
         units.truncate(usize::try_from(bytes).map_err(oversized)? / 2);
@@ -167,8 +134,6 @@ impl RunKey {
             units.pop();
         }
 
-        // Invalid UTF-16 cannot be the path of the running exe, which is valid Unicode; the
-        // replacement characters make it compare as stale, and it is then rewritten.
         Ok(Some(String::from_utf16_lossy(&units)))
     }
 
@@ -204,12 +169,10 @@ impl Drop for RunKey {
         // exactly once, here.
         let closed = unsafe { RegCloseKey(self.0) };
 
-        // Only an invalid handle makes this fail, which ownership rules out.
         debug_assert!(closed.is_ok(), "RegCloseKey failed");
     }
 }
 
-/// Registry calls return their error instead of setting the last error.
 fn check(status: WIN32_ERROR, call: &'static str) -> Result<(), Error> {
     if status.is_ok() {
         return Ok(());

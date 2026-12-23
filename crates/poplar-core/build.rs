@@ -1,8 +1,3 @@
-//! Turns the white-on-black art in `assets/source/` into 8-bit alpha sprites sized for an
-//! 80 DIP cell at 3x scale, so the widget never decodes a PNG or holds full-size art.
-//!
-//! Writes one `.a8` file per mask plus `sprites.rs`, which `src/mascot/sprites.rs` includes.
-
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt::Write as _;
@@ -23,22 +18,15 @@ mod raster;
 
 use raster::{dim_f32, resample, signed, unit_to_byte, Mask, Region};
 
-/// The source art, relative to this crate's directory, where Cargo runs build scripts. It
-/// lives at the workspace root because it belongs to the project, not to one crate.
 const ART_DIR: &str = "../../assets/source";
 
-/// Side of the baked mascot cell in pixels: the 80 DIP cell at 3x scale. The widget scales
-/// down from this, so a larger value costs binary size and a smaller one blurs at 3x.
 const BAKED_CELL: f32 = 240.0;
 
-/// Width and height of one sitting cell, and height of one sleep cell, in source pixels.
 const SOURCE_CELL: usize = 1254;
 const SLEEP_CELL_HEIGHT: usize = 900;
 
-/// Columns of the eating sheet: one per branch stage, long to stub.
 const EAT_STAGES: usize = 5;
 
-/// Cells of the extra sheet, left to right, with their names and descriptions.
 const EXTRA_CELLS: [(&str, &str); 4] = [
     ("GULP", "Swallowing: empty paws, eyes closed."),
     ("REACH", "Leaning down to pick a new branch off the ground."),
@@ -46,23 +34,15 @@ const EXTRA_CELLS: [(&str, &str); 4] = [
     ("DROWSY", "Branch sunk to the lap, eyes closed."),
 ];
 
-/// Ground lines in source pixels, from the top of a cell.
 const SIT_GROUND: f32 = 1158.0;
 const SLEEP_GROUND: f32 = 805.0;
 
-/// Pixels whose brightest channel is at or below this are JPEG-style noise, not art.
 const NOISE_FLOOR: u8 = 12;
 
-/// Coverage above which a source pixel counts as solid for silhouettes and bounds.
 const SOLID: u8 = 128;
 
-/// Closing radius, in source pixels, for the filled silhouette. Interior lines are about 12 px
-/// thick; a radius above half that seals the places where they meet the outer edge.
 const SILHOUETTE_CLOSE: usize = 10;
 
-/// Source pixels of `poplar-branch-resting.png` per mascot cell. Its stem is 52 px thick and
-/// is drawn 2.7% of a cell thick, like the branches held in the eating frames; a smaller
-/// value makes the resting branch look thicker than the one he was eating.
 const RESTING_SOURCE_PER_CELL: f32 = 52.0 / 0.027;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -94,12 +74,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Cargo reads build script directives from standard output.
 fn directive(line: &str) {
     println!("{line}");
 }
 
-/// Collects baked masks on disk and the Rust declarations that include them.
 struct Baker {
     out_dir: PathBuf,
     code: String,
@@ -131,8 +109,6 @@ impl Baker {
     }
 }
 
-/// Crops one `width` x `height` cell of a sheet, with its top-left at `origin` in source
-/// pixels, down to the baked scale.
 fn baked_cell(sheet: &Mask, origin: (usize, usize), height: usize) -> Mask {
     let scale = BAKED_CELL / dim_f32(SOURCE_CELL);
     let origin = (dim_f32(origin.0), dim_f32(origin.1));
@@ -147,9 +123,6 @@ fn baked_cell(sheet: &Mask, origin: (usize, usize), height: usize) -> Mask {
     )
 }
 
-/// The eating sheet: a column per branch stage, mouth closed in row 0 and open in row 1.
-/// The two frames of a column share one silhouette, the union of both, since they differ
-/// only around the mouth.
 fn bake_eating(baked: &mut Baker, source: &Path) -> Result<(), Box<dyn Error>> {
     let sheet = load_alpha(&source.join("beaver-eat-sheet.png"))?;
     let silhouette = filled_silhouette(&sheet);
@@ -209,7 +182,6 @@ fn bake_eating(baked: &mut Baker, source: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// The extra sheet: the poses between branches and before sleep, at the sitting scale.
 fn bake_extra(baked: &mut Baker, source: &Path) -> Result<(), Box<dyn Error>> {
     let sheet = load_alpha(&source.join("beaver-extra-sheet.png"))?;
     let silhouette = filled_silhouette(&sheet);
@@ -302,7 +274,6 @@ fn bake_resting_branch(baked: &mut Baker, source: &Path) -> Result<(), Box<dyn E
     Ok(())
 }
 
-/// Decodes a white-on-black PNG into coverage: luminance is alpha, and near-black is clear.
 fn load_alpha(path: &Path) -> Result<Mask, Box<dyn Error>> {
     let file = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut decoder = png::Decoder::new(BufReader::new(file));
@@ -355,13 +326,10 @@ fn coverage(pixel: &[u8]) -> u8 {
     unit_to_byte(luminance * f32::from(opacity) / 255.0)
 }
 
-/// The art with every interior hole filled: everything not reachable from the image border
-/// through clear pixels, after sealing gaps narrower than twice `SILHOUETTE_CLOSE`.
 fn filled_silhouette(alpha: &Mask) -> Mask {
     let grown = dilate_all(&threshold(alpha), SILHOUETTE_CLOSE);
     let outside = flood_from_border(&grown);
 
-    // Undo the sealing growth so the silhouette hugs the art again.
     let outside = dilate_all(&outside, SILHOUETTE_CLOSE);
     let mut filled = alpha.clone();
 
@@ -372,8 +340,6 @@ fn filled_silhouette(alpha: &Mask) -> Mask {
     filled
 }
 
-/// The clear pixels (0 in `blocked`) reachable from the image border through clear pixels,
-/// four-connected, as 255; everything else 0.
 fn flood_from_border(blocked: &Mask) -> Mask {
     let (width, height) = (blocked.width(), blocked.height());
     let mut reached = Mask::new(width, height);
@@ -415,9 +381,6 @@ fn threshold(alpha: &Mask) -> Mask {
     solid
 }
 
-/// Square max filter: each pixel becomes the largest value within `radius` pixels
-/// horizontally and vertically. Separable, so large radii on full-size art stay fast; a
-/// square rather than a disk is close enough for sealing gaps.
 fn dilate_all(mask: &Mask, radius: usize) -> Mask {
     let width = mask.width();
     let height = mask.height();
@@ -449,7 +412,6 @@ fn dilate_all(mask: &Mask, radius: usize) -> Mask {
     out
 }
 
-/// Smallest region holding every solid pixel.
 fn solid_bounds(mask: &Mask) -> Option<Region> {
     let mut bounds: Option<Region> = None;
 

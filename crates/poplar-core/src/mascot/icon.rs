@@ -1,35 +1,18 @@
-//! The mascot as a small square icon for the notification area.
-//!
-//! The whole beaver is illegible at 16 pixels, so an icon shows only the head and front paws,
-//! cropped from the baked sprites and outlined like the widget.
-
 use super::sprites::baked;
 use super::state::Pose;
 use crate::raster::{dim_f32, unit_to_byte, Mask, Region};
 use crate::theme::{outline_disk, unpremultiply, Theme};
 
-/// Side of a small icon at 100% scaling, in pixels: the smallest there is. Its outline is one
-/// pixel wide, and only its masks are `sharpened`.
 const SIDE_AT_100: f32 = 16.0;
 
-/// Side of the square of a sprite that fills an icon, in baked pixels. At 16 pixels it puts
-/// the eyes five pixels apart, each on a pixel of its own; a slightly different side smears
-/// them over two.
 const CROP_SIDE: f32 = 120.0;
 
-/// How much steeper `sharpened` makes the contrast, around which coverage.
 const CONTRAST: f32 = 1.6;
 const MIDPOINT: f32 = 128.0;
 
-/// Top-left corner of the square of `pose`'s sprite that an icon shows, in baked pixels.
-///
-/// Placed so that a 16-pixel icon has a clear row above the head for the outline and the eyes
-/// fall inside one row of pixels. Poses of one phase share a corner, so the head stays put
-/// while the beaver chews or breathes.
 fn crop_corner(pose: Pose) -> (f32, f32) {
     match pose {
         Pose::Eating(..) | Pose::Gulp | Pose::Lift => (52.0, 24.0),
-        // The head leans left; the icon follows it part of the way, so the lean still shows.
         Pose::Reach => (47.0, 24.0),
         Pose::Drowsy => (52.0, 29.5),
         Pose::Lying => (36.0, 30.0),
@@ -37,9 +20,6 @@ fn crop_corner(pose: Pose) -> (f32, f32) {
     }
 }
 
-/// Steepens the contrast of `mask` around half coverage. Averaging a sprite down to 16 pixels
-/// leaves the ears and the open mouth mid-grey, and this makes them read as ink and as a gap.
-/// Larger icons show them without it, and it would break up their thin branch and eye lines.
 fn sharpened(mut mask: Mask) -> Mask {
     for value in mask.pixels_mut() {
         let steep = (f32::from(*value) - MIDPOINT) * CONTRAST + MIDPOINT;
@@ -49,8 +29,6 @@ fn sharpened(mut mask: Mask) -> Mask {
     mask
 }
 
-/// Paints `pose` as a `side` x `side` icon in the default colours, which suit light and dark
-/// taskbars alike. The pixels are `0xAARRGGBB` words with straight alpha, top row first.
 #[must_use]
 pub fn paint(pose: Pose, side: usize) -> Vec<u32> {
     let corner = crop_corner(pose);
@@ -87,10 +65,8 @@ mod tests {
     use super::*;
     use crate::mascot::state::Mouth;
 
-    /// Small-icon sizes at 100%, 125%, 150% and 200% scaling.
     const SIDES: [usize; 4] = [16, 20, 24, 32];
 
-    /// Alpha and red of a pixel. Ink and outline are both near grey, so red is brightness.
     fn alpha_and_red(pixel: u32) -> (u8, u8) {
         let [alpha, red, _, _] = pixel.to_be_bytes();
 

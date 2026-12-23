@@ -1,31 +1,12 @@
-//! Starting with Windows: what the per-user `Run` entry should hold for the running
-//! executable, and whether the entry found there is that, another copy, a file that is gone,
-//! or nothing.
-
-/// How the stored `Run` entry relates to the executable that is running now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Registration {
-    /// There is no entry.
     Absent,
-    /// The entry starts this executable.
     Current,
-    /// The entry starts some other file that is still on disk, such as the installed copy
-    /// while a second copy runs from Downloads. It is left alone: running a copy must not
-    /// take sign-in start away from the one the user registered.
     Elsewhere,
-    /// The entry starts a file that no longer exists: the exe was moved, renamed or deleted
-    /// since it was registered. Sign-in start would fail.
     Stale,
 }
 
 impl Registration {
-    /// Compares the stored entry, if any, with the path of the running executable.
-    /// `target_exists` says whether the file the entry starts, as [`target`] reads it, is on
-    /// disk.
-    ///
-    /// Windows paths are case-insensitive, and the entry is a command line, so one pair of
-    /// surrounding quotes and surrounding whitespace do not count. Anything else, such as
-    /// arguments after the path, means the entry is not this executable's.
     #[must_use]
     pub fn of(stored: Option<&str>, exe: &str, target_exists: bool) -> Self {
         let Some(stored) = stored else {
@@ -42,15 +23,11 @@ impl Registration {
     }
 }
 
-/// The entry that starts `exe`: its path in double quotes, so a path with spaces is not
-/// split into a program and arguments.
 #[must_use]
 pub fn command(exe: &str) -> String {
     format!("\"{exe}\"")
 }
 
-/// The file a stored entry starts: the quoted part of a command line that begins with a
-/// quote, and otherwise the whole entry, without surrounding whitespace.
 #[must_use]
 pub fn target(stored: &str) -> &str {
     let stored = stored.trim();
@@ -61,7 +38,6 @@ pub fn target(stored: &str) -> &str {
     }
 }
 
-/// `text` without surrounding whitespace and without one pair of surrounding quotes.
 fn unquote(text: &str) -> &str {
     let text = text.trim();
 
@@ -86,8 +62,6 @@ mod tests {
 
     const EXE: &str = r"C:\Program Files\Poplar\poplar-watch.exe";
 
-    /// The registration of `stored` for `EXE` when the file it names is gone, so anything
-    /// that is not this exe reads as `Stale`.
     fn gone(stored: &str) -> Registration {
         Registration::of(Some(stored), EXE, false)
     }

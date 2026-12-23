@@ -1,20 +1,11 @@
-//! The section icons as stroke geometry on a 24-unit grid, drawn with round caps and joins
-//! and scaled to the icon box.
-
-/// Side of the grid the icons are defined on.
 pub const GRID: f32 = 24.0;
 
-/// Stroke width, in grid units.
 pub const STROKE: f32 = 1.6;
 
-/// A point on the grid, x right and y down.
 pub type Point = (f32, f32);
 
-/// One stroked or filled mark of an icon.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mark {
-    /// Part of a circle, from `start` degrees through `sweep` degrees, both clockwise from
-    /// the positive x axis.
     Arc {
         centre: Point,
         radius: f32,
@@ -22,24 +13,19 @@ pub enum Mark {
         sweep: f32,
     },
     Line(Point, Point),
-    /// Connected segments, left open.
     Polyline(&'static [Point]),
-    /// Connected segments, closed back to the first point.
     Polygon(&'static [Point]),
     Circle {
         centre: Point,
         radius: f32,
     },
-    /// A cubic Bézier curve: start, two control points, end.
     Bezier([Point; 4]),
-    /// A filled disc.
     Dot {
         centre: Point,
         radius: f32,
     },
 }
 
-/// CPU: a gauge, the upper half of a dial with a needle.
 pub const GAUGE: &[Mark] = &[
     Mark::Arc {
         centre: (12.0, 17.0),
@@ -54,14 +40,12 @@ pub const GAUGE: &[Mark] = &[
     },
 ];
 
-/// RAM: three stacked layers.
 pub const LAYERS: &[Mark] = &[
     Mark::Polygon(&[(12.0, 4.0), (20.5, 8.0), (12.0, 12.0), (3.5, 8.0)]),
     Mark::Polyline(&[(3.5, 12.0), (12.0, 16.0), (20.5, 12.0)]),
     Mark::Polyline(&[(3.5, 16.0), (12.0, 20.0), (20.5, 16.0)]),
 ];
 
-/// NET: a globe with its equator and two meridians.
 pub const GLOBE: &[Mark] = &[
     Mark::Circle {
         centre: (12.0, 12.0),
@@ -76,8 +60,6 @@ pub const GLOBE: &[Mark] = &[
 mod tests {
     use super::*;
 
-    /// Every point that bounds a mark: path points, Bézier control points (the curve stays
-    /// inside their hull), the extreme points of circles, and points every degree along arcs.
     fn bounding_points(mark: Mark) -> Vec<Point> {
         let round = |(x, y): Point, r: f32| vec![(x - r, y - r), (x + r, y + r)];
 
@@ -129,7 +111,6 @@ mod tests {
         assert!(y1 < y0, "the needle points up into the dial");
     }
 
-    /// The edge of a layer running from its left corner down to its bottom point.
     fn lower_left_edge(mark: Mark) -> Option<(Point, Point)> {
         match mark {
             Mark::Polygon(&[_, _, bottom, left]) | Mark::Polyline(&[left, bottom, _]) => {
@@ -156,7 +137,6 @@ mod tests {
             let ((ax, ay), (bx, by)) = pair[0];
             let ((cx, cy), _) = pair[1];
 
-            // Distance from the next layer's left corner to this layer's edge line.
             let distance =
                 ((bx - ax) * (ay - cy) - (ax - cx) * (by - ay)).abs() / (bx - ax).hypot(by - ay);
 

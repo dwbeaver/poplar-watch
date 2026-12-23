@@ -1,9 +1,3 @@
-//! Single-channel 8-bit coverage masks and the raster operations the widget needs on them:
-//! area resampling and growing coverage with a round neighbourhood.
-//!
-//! `build.rs` compiles this file too, so it depends on nothing else in the crate.
-
-/// An 8-bit coverage image, row-major: 0 is transparent, 255 fully covered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mask {
     width: usize,
@@ -12,7 +6,6 @@ pub struct Mask {
 }
 
 impl Mask {
-    /// A fully transparent mask.
     #[must_use]
     pub fn new(width: usize, height: usize) -> Self {
         Self {
@@ -41,7 +34,6 @@ impl Mask {
         &mut self.pixels
     }
 
-    /// Coverage at a pixel. Coordinates outside the mask read as transparent.
     #[must_use]
     pub fn get(&self, x: isize, y: isize) -> u8 {
         match (usize::try_from(x), usize::try_from(y)) {
@@ -54,8 +46,6 @@ impl Mask {
         self.pixels[y * self.width + x] = value;
     }
 
-    /// Replaces the contents with `src` placed with its top-left corner at `(left, top)`,
-    /// clipped; everything else becomes transparent.
     pub fn place(&mut self, src: &Mask, (left, top): (isize, isize)) {
         self.pixels.fill(0);
 
@@ -88,7 +78,6 @@ impl Mask {
     }
 }
 
-/// A rectangle of pixels; `right` and `bottom` are exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
     pub left: usize,
@@ -108,7 +97,6 @@ impl Region {
         self.bottom.saturating_sub(self.top)
     }
 
-    /// Grows the region by `by` on every side, staying inside a `width` x `height` image.
     #[must_use]
     pub fn expand(self, by: usize, width: usize, height: usize) -> Self {
         Self {
@@ -133,12 +121,6 @@ impl Region {
     }
 }
 
-/// Area-averages part of an 8-bit image into a new `width` x `height` mask.
-///
-/// `src` is `src_width` pixels wide. Output pixel `(i, j)` averages the source area that
-/// starts at `origin + (i, j) / scale`, so `scale` is output pixels per source pixel. Source
-/// pixels outside the image count as transparent. Enlarging works but gives hard edges, since
-/// each output pixel then covers less than one source pixel.
 pub(crate) fn resample(
     src: &[u8],
     src_width: usize,
@@ -173,7 +155,6 @@ pub(crate) fn resample(
     out
 }
 
-/// The source pixels one output pixel averages, and their weights.
 struct Tap {
     first: usize,
     weights: Vec<f32>,
@@ -210,14 +191,12 @@ fn taps(origin: f32, scale: f32, out_len: usize, src_len: usize) -> Vec<Tap> {
         .collect()
 }
 
-/// A round neighbourhood whose edge fades over one pixel, for growing coverage outwards.
 #[derive(Debug, Clone)]
 pub struct Disk {
     taps: Vec<DiskTap>,
     reach: usize,
 }
 
-/// One pixel of a disk: its offset from the centre and its weight out of 255.
 #[derive(Debug, Clone, Copy)]
 struct DiskTap {
     dx: isize,
@@ -234,7 +213,6 @@ impl DiskTap {
 }
 
 impl Disk {
-    /// A disk of `radius` pixels.
     #[must_use]
     pub fn new(radius: f32) -> Self {
         let reach = usize::try_from(floor_isize(radius + 0.5).max(0)).unwrap_or(0);
@@ -255,15 +233,11 @@ impl Disk {
         Self { taps, reach }
     }
 
-    /// How many pixels beyond a covered pixel the disk can spread it.
     #[must_use]
     pub fn reach(&self) -> usize {
         self.reach
     }
 
-    /// Writes into `region` of `out` the coverage of `src` grown by the disk: each pixel
-    /// takes the strongest neighbour, weighted by where it falls in the disk. `out` must have
-    /// the size of `src`; pixels outside `region` are left alone.
     pub fn dilate(&self, src: &Mask, region: Region, out: &mut Mask) {
         let (width, height) = (src.width, src.height);
         let region = region.clip(width, height);
@@ -279,7 +253,6 @@ impl Disk {
                 let peak = if src.pixels[index] == u8::MAX {
                     u8::MAX
                 } else if inside {
-                    // Every tap lands inside the image, so plain offsets are in bounds.
                     self.taps
                         .iter()
                         .map(|tap| {
@@ -304,13 +277,11 @@ impl Disk {
     }
 }
 
-/// A pixel index as a signed coordinate.
 #[must_use]
 pub fn signed(index: usize) -> isize {
     isize::try_from(index).unwrap_or(isize::MAX)
 }
 
-/// A pixel count or index as `f32`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "image sizes stay far below 2^24, where every integer is exact in f32"
@@ -320,7 +291,6 @@ pub fn dim_f32(n: usize) -> f32 {
     n as f32
 }
 
-/// `v.floor()` as an integer pixel coordinate.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "pixel coordinates are far inside the isize range; a value outside it saturates, \
@@ -330,13 +300,11 @@ pub(crate) fn floor_isize(v: f32) -> isize {
     v.floor() as isize
 }
 
-/// `v.round()` as an integer pixel coordinate.
 #[must_use]
 pub fn round_isize(v: f32) -> isize {
     floor_isize(v + 0.5)
 }
 
-/// Coverage in 0.0..=1.0 as a byte.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

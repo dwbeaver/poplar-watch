@@ -1,7 +1,3 @@
-//! `--snapshot`: renders one frame of the widget to a PNG through the same `Scene` the
-//! window uses, with fixed sample data and the colours of `config.toml` next to the
-//! executable (the defaults without one), without a window or tray icon.
-
 use std::fmt;
 
 use crate::cli::Snapshot;
@@ -55,7 +51,6 @@ pub(crate) fn render(request: &Snapshot) -> Result<(), Error> {
         std::fs::create_dir_all(directory).map_err(Error::CreateDirectory)?;
     }
 
-    // A file that cannot be used means the default colours, as it does for the widget.
     let theme = config_file::load().config.theme;
 
     let mut scene = Scene::new(request.scale, theme)?;
@@ -69,8 +64,6 @@ pub(crate) fn render(request: &Snapshot) -> Result<(), Error> {
     Ok(())
 }
 
-/// Plausible fixed readings: the requested CPU load, 13.7 of 15.7 GB in use, and some
-/// network traffic.
 fn sample(cpu: Percent) -> Sample {
     const KB: f64 = 1024.0;
 
@@ -88,7 +81,6 @@ fn sample(cpu: Percent) -> Sample {
     }
 }
 
-/// A minute of load that wanders around `cpu` and ends exactly at it.
 fn history(cpu: Percent) -> History {
     let last = HISTORY_LEN - 1;
 

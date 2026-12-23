@@ -1,6 +1,3 @@
-//! Everything that talks to Windows. All `unsafe` in the workspace lives in this crate; the
-//! rest of the program sees safe functions and owning types that release in `Drop`.
-
 pub mod autostart;
 pub mod counters;
 pub mod dpi;
@@ -13,31 +10,28 @@ pub mod window;
 
 use std::fmt;
 
-/// A failed platform call.
 #[derive(Debug)]
 pub enum Error {
-    /// A Win32 call failed.
     Os {
         call: &'static str,
         source: windows::core::Error,
     },
-    /// A GDI+ call returned a status other than `Ok`.
-    Gdiplus { call: &'static str, status: i32 },
-    /// A GDI+ create call reported success but returned no object.
-    NoObject { call: &'static str },
-    /// A size does not fit the integer type a call takes.
+    Gdiplus {
+        call: &'static str,
+        status: i32,
+    },
+    NoObject {
+        call: &'static str,
+    },
     Oversized {
         call: &'static str,
         source: std::num::TryFromIntError,
     },
-    /// A value being drawn as text failed to format.
     Format,
-    /// The window was destroyed, so its handle must no longer be used.
     WindowGone,
 }
 
 impl Error {
-    /// The failure of a Win32 call that reports errors through `GetLastError`.
     fn last_os(call: &'static str) -> Self {
         Self::Os {
             call,
@@ -69,12 +63,10 @@ impl std::error::Error for Error {
     }
 }
 
-/// Wraps a `windows` crate error with the name of the call that produced it, for `map_err`.
 fn os(call: &'static str) -> impl FnOnce(windows::core::Error) -> Error {
     move |source| Error::Os { call, source }
 }
 
-/// `cbSize` of a Win32 structure.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "Win32 structures with a size field are a few hundred bytes"

@@ -1,6 +1,3 @@
-//! Command-line arguments. None runs the widget; `--snapshot <out.png>` renders one frame of
-//! it to a file instead, with options for the mascot's state and the background.
-
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
@@ -10,7 +7,6 @@ use poplar_core::mascot::state::{Mouth, Phase, Stage};
 use poplar_core::metrics::Percent;
 use poplar_core::theme::Rgb;
 
-/// Largest `--scale`: past 4x the baked sprites would be enlarged more than they hold up to.
 const MAX_SCALE: f32 = 4.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,31 +15,23 @@ pub(crate) enum Mode {
     Snapshot(Snapshot),
 }
 
-/// What to render for `--snapshot`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Snapshot {
     pub(crate) output: PathBuf,
     pub(crate) cpu: Percent,
     pub(crate) phase: Phase,
-    /// The animation clock.
     pub(crate) time: Duration,
-    /// How far the held branch is eaten, while eating.
     pub(crate) stage: Stage,
     pub(crate) mouth: Mouth,
     pub(crate) background: Rgb,
-    /// Pixels per DIP.
     pub(crate) scale: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ArgsError {
     MissingValue(&'static str),
-    InvalidValue {
-        flag: &'static str,
-        value: String,
-    },
+    InvalidValue { flag: &'static str, value: String },
     Unknown(String),
-    /// Snapshot options given without `--snapshot`.
     NoSnapshot,
 }
 
@@ -65,20 +53,16 @@ impl fmt::Display for ArgsError {
 
 impl std::error::Error for ArgsError {}
 
-/// CPU load shown when `--cpu` is not given: busy enough that the beaver chews visibly.
 const DEFAULT_CPU: f32 = 35.0;
 
-/// Background when `--background` is not given: a mid blue, like a typical wallpaper.
 const DEFAULT_BACKGROUND: Rgb = Rgb {
     red: 0x1B,
     green: 0x3A,
     blue: 0x6B,
 };
 
-/// Longest `--time`, in seconds; the animation repeats long before a day is up.
 const MAX_TIME: f32 = 86_400.0;
 
-/// The options `--snapshot` accepts. Every one takes a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flag {
     Snapshot,
@@ -121,7 +105,6 @@ impl Flag {
     }
 }
 
-/// Parses the arguments after the program name.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Mode, ArgsError> {
     let mut args = args
         .into_iter()

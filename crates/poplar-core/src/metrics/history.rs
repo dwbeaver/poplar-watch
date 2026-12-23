@@ -1,14 +1,8 @@
-//! Fixed-size ring of recent samples for the CPU graph.
-
-/// Samples the graph shows: one minute at the default one-second interval.
 pub const HISTORY_LEN: usize = 60;
 
-/// The last `HISTORY_LEN` samples. Starts filled with zeros so the graph has a full width
-/// from the first frame, and never allocates.
 #[derive(Debug, Clone)]
 pub struct History {
     values: [f32; HISTORY_LEN],
-    /// Index the next sample is written to, which is also the oldest sample.
     next: usize,
 }
 
@@ -22,7 +16,6 @@ impl Default for History {
 }
 
 impl History {
-    /// Builds a history from samples, oldest first. Only the last `HISTORY_LEN` are kept.
     pub fn from_samples(samples: impl IntoIterator<Item = f32>) -> Self {
         let mut history = Self::default();
 
@@ -38,7 +31,6 @@ impl History {
         self.next = (self.next + 1) % HISTORY_LEN;
     }
 
-    /// All samples, oldest first.
     pub fn iter(&self) -> impl Iterator<Item = f32> + '_ {
         let (newer, older) = self.values.split_at(self.next);
 

@@ -1,6 +1,3 @@
-//! The mascot's behaviour: which phase it is in, and how CPU samples and the clock move it
-//! on. Time is a `Duration` on any monotonic clock the caller chooses.
-
 use std::time::Duration;
 
 use super::animation::{
@@ -9,48 +6,33 @@ use super::animation::{
 };
 use crate::metrics::Percent;
 
-/// Shortest wait before the next frame, so a burst of tiny delays cannot spin the timer.
 const MIN_FRAME: Duration = Duration::from_millis(20);
 
-/// What the beaver is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
-    /// Sitting and gnawing the branch, faster with more load, a stage shorter every six chews.
     Eating,
-    /// The last stub swallowed: empty paws, eyes closed.
     Gulp,
-    /// Leaning down to pick a new branch off the ground.
     Reach,
-    /// The new branch lifted to the chest, about to be eaten.
     Lift,
-    /// Load has been low for a while: eyes closed, the branch sunk to the lap.
     Drowsy,
-    /// Lying down. The branch now rests on the ground.
     Settling,
-    /// Asleep, breathing, with letters rising.
     Sleeping,
-    /// Load came back: lifting the head, then reaching for the branch.
     Waking,
 }
 
-/// How far the held branch has been eaten: 1 is a whole branch, 5 a stub held in both paws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stage(u8);
 
 impl Stage {
-    /// Number of stages, and of columns in the eating sheet.
     pub const COUNT: usize = 5;
 
-    /// A whole branch.
     pub const FIRST: Self = Self(1);
 
-    /// Stage `number`, 1 to `COUNT`.
     #[must_use]
     pub fn new(number: u8) -> Option<Self> {
         (1..=5).contains(&number).then_some(Self(number))
     }
 
-    /// Zero-based, for indexing the eating frames.
     pub(crate) fn index(self) -> usize {
         usize::from(self.0 - 1)
     }
@@ -60,7 +42,6 @@ impl Stage {
     }
 }
 
-/// The mouth while eating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mouth {
     Closed,
@@ -68,7 +49,6 @@ pub enum Mouth {
 }
 
 impl Mouth {
-    /// The mouth after `toggles` toggles from closed.
     fn after(toggles: f32) -> Self {
         if toggles % 2.0 >= 1.0 {
             Self::Open
@@ -78,7 +58,6 @@ impl Mouth {
     }
 }
 
-/// Which image of the beaver a frame shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pose {
     Eating(Stage, Mouth),
@@ -86,14 +65,12 @@ pub enum Pose {
     Reach,
     Lift,
     Drowsy,
-    /// Lying, eyes half open: settling down and waking up.
     Lying,
     Asleep,
     AsleepInhale,
 }
 
 impl Pose {
-    /// Every pose, each at the place `index` gives it.
     pub const ALL: [Self; 17] = [
         Self::Eating(Stage(1), Mouth::Closed),
         Self::Eating(Stage(1), Mouth::Open),
@@ -114,7 +91,6 @@ impl Pose {
         Self::AsleepInhale,
     ];
 
-    /// The pose's place in `ALL`, for tables with one entry per pose.
     #[must_use]
     pub fn index(self) -> usize {
         match self {
@@ -130,7 +106,6 @@ impl Pose {
         }
     }
 
-    /// Whether the beaver sits in the full cell, rather than lying beside the branch.
     pub(crate) fn is_sitting(self) -> bool {
         match self {
             Self::Eating(..) | Self::Gulp | Self::Reach | Self::Lift | Self::Drowsy => true,
@@ -139,33 +114,24 @@ impl Pose {
     }
 }
 
-/// Everything needed to draw one frame of the mascot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
     pub pose: Pose,
-    /// The rising letters, while asleep.
     pub letters: Option<[Letter; 3]>,
 }
 
-/// The mascot's state.
 #[derive(Debug, Clone)]
 pub struct Mascot {
     phase: Phase,
-    /// When the current phase began.
     since: Duration,
-    /// Time up to which chewing has been accounted for.
     accounted: Duration,
-    /// Consecutive samples below `CALM_BELOW` while awake.
     calm_samples: u32,
-    /// Load of the latest sample.
     cpu: Percent,
     stage: Stage,
-    /// Mouth toggles so far in this stage, up to `TOGGLES_PER_STAGE`.
     toggles: f32,
 }
 
 impl Mascot {
-    /// A beaver that starts eating a whole branch at `now`.
     #[must_use]
     pub fn new(now: Duration) -> Self {
         Self {
@@ -179,8 +145,6 @@ impl Mascot {
         }
     }
 
-    /// A beaver that has been in `phase` since time zero, chewing as fast as `cpu` makes it,
-    /// on branch `stage` with its mouth `mouth`. For rendering one fixed frame at any time.
     #[must_use]
     pub fn posed(phase: Phase, cpu: Percent, stage: Stage, mouth: Mouth) -> Self {
         let toggles = match mouth {
@@ -197,7 +161,6 @@ impl Mascot {
         }
     }
 
-    /// Takes a CPU sample read at `now`.
     pub fn on_sample(&mut self, cpu: Percent, now: Duration) {
         self.advance(now);
         self.cpu = cpu;
@@ -209,13 +172,11 @@ impl Mascot {
             Phase::Eating | Phase::Gulp | Phase::Reach | Phase::Lift if calm => {
                 self.calm_samples += 1;
 
-                // Only the eating pose sinks into drowsiness; a new branch is finished first.
                 if self.phase == Phase::Eating && self.calm_samples >= CALM_SAMPLES {
                     self.enter(Phase::Drowsy, now);
                 }
             }
             Phase::Eating | Phase::Gulp | Phase::Reach | Phase::Lift => self.calm_samples = 0,
-            // Not lying down yet: the branch is still in the paws, so eat on where he stopped.
             Phase::Drowsy if woken => {
                 self.calm_samples = 0;
                 self.enter(Phase::Eating, now);
@@ -228,7 +189,6 @@ impl Mascot {
         }
     }
 
-    /// Moves the clock to `now`: chews, shortens the branch, and finishes timed phases.
     pub fn advance(&mut self, now: Duration) {
         loop {
             let (length, next) = match self.phase {
@@ -254,7 +214,6 @@ impl Mascot {
                 return;
             }
 
-            // Lifting always brings a whole branch.
             if next == Phase::Eating {
                 self.stage = Stage::FIRST;
                 self.toggles = 0.0;
@@ -270,8 +229,6 @@ impl Mascot {
         self.accounted = at;
     }
 
-    /// Chews up to `now`, moving through the stages. Returns when the last stage was
-    /// finished, if it was before `now`.
     fn eat_until(&mut self, now: Duration) -> Option<Duration> {
         let rate = chew_rate(self.cpu);
 
@@ -296,8 +253,6 @@ impl Mascot {
         }
     }
 
-    /// The frame to show at `now`, as of the last `advance`; `now` drives the sleep
-    /// animation.
     #[must_use]
     pub fn frame(&self, now: Duration) -> Frame {
         let in_phase = now.saturating_sub(self.since).as_secs_f32();
@@ -318,7 +273,6 @@ impl Mascot {
         Frame { pose, letters }
     }
 
-    /// How long after `now` the picture next changes, or a timed phase ends.
     #[must_use]
     pub fn next_change_in(&self, now: Duration) -> Duration {
         let timed = |length: Duration| (self.since + length).saturating_sub(now);
@@ -358,7 +312,6 @@ mod tests {
         Stage::new(number).unwrap_or(Stage::FIRST)
     }
 
-    /// A mascot fed `count` calm samples one second apart, starting at 1 s.
     fn after_calm_samples(count: u64) -> Mascot {
         let mut mascot = Mascot::new(at(0));
 
@@ -369,14 +322,12 @@ mod tests {
         mascot
     }
 
-    /// Asleep since 6.5 s: drowsy at 5 s, settling at 6 s.
     fn asleep() -> Mascot {
         let mut mascot = after_calm_samples(5);
         mascot.advance(at(6500));
         mascot
     }
 
-    /// The phase and pose after advancing to `millis`.
     fn seen_at(mascot: &mut Mascot, millis: u64) -> (Phase, Pose) {
         mascot.advance(at(millis));
 
@@ -499,7 +450,6 @@ mod tests {
 
     #[test]
     fn the_stage_advances_after_twelve_toggles() {
-        // At idle the mouth toggles twice a second, so twelve toggles take six seconds.
         let mut mascot = Mascot::new(at(0));
 
         assert_eq!(
@@ -551,7 +501,6 @@ mod tests {
         let mut mascot = Mascot::new(at(0));
         mascot.on_sample(cpu(100.0), at(0));
 
-        // Ten toggles a second: sixty toggles, five stages, in six seconds.
         assert_eq!(seen_at(&mut mascot, 5990).0, Phase::Eating);
         assert_eq!(seen_at(&mut mascot, 6010).0, Phase::Gulp);
     }
@@ -582,7 +531,6 @@ mod tests {
         let mut toggles = 0;
         let mut previous = mascot.frame(at(0)).pose;
 
-        // Samples from 5 ms to 1005 ms see the toggles at 100, 200, ... 1000 ms.
         for millis in (5..=1005).step_by(10) {
             let pose = seen_at(&mut mascot, millis).1;
             toggles += u32::from(pose != previous);

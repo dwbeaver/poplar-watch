@@ -1,17 +1,13 @@
-//! Physical memory in use.
-
 use super::Percent;
 
 const BYTES_PER_GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-/// Physical memory as `GlobalMemoryStatusEx` reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryStatus {
     pub total_bytes: u64,
     pub available_bytes: u64,
 }
 
-/// Memory in use, in the units the HUD shows.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct MemoryUsage {
     pub used: Percent,

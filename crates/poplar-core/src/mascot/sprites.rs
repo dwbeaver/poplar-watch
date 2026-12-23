@@ -1,15 +1,8 @@
-//! The mascot's sprites.
-//!
-//! `build.rs` bakes them into the executable as 8-bit alpha for a cell of `BAKED_CELL`
-//! pixels (an 80 DIP cell at 3x); `SpriteSet` holds them scaled for the current cell size,
-//! which is all the widget keeps in memory.
-
 use super::state::{Mouth, Pose, Stage};
 use crate::raster::{dim_f32, resample, round_isize, Mask};
 
 include!(concat!(env!("OUT_DIR"), "/sprites.rs"));
 
-/// An alpha mask baked into the executable.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Baked {
     width: usize,
@@ -26,7 +19,6 @@ impl Baked {
         }
     }
 
-    /// The mask at `factor` times its baked size.
     fn scaled(self, factor: f32) -> Mask {
         let width = scaled_len(self.width, factor);
         let height = scaled_len(self.height, factor);
@@ -34,14 +26,11 @@ impl Baked {
         resample(self.alpha, self.width, (0.0, 0.0), factor, width, height)
     }
 
-    /// The square of the mask that starts at `origin`, in baked pixels, and is `side` pixels
-    /// wide at `factor` times its baked size. Past the mask's edges it is transparent.
     pub(crate) fn cropped(self, origin: (f32, f32), factor: f32, side: usize) -> Mask {
         resample(self.alpha, self.width, origin, factor, side, side)
     }
 }
 
-/// The baked frames of one branch stage.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BakedColumn {
     closed: Baked,
@@ -49,7 +38,6 @@ pub(crate) struct BakedColumn {
     silhouette: Baked,
 }
 
-/// The baked art and filled silhouette of `pose`.
 pub(crate) fn baked(pose: Pose) -> (Baked, Baked) {
     match pose {
         Pose::Eating(stage, mouth) => {
@@ -76,7 +64,6 @@ fn scaled_len(len: usize, factor: f32) -> usize {
     usize::try_from(round_isize((dim_f32(len) * factor).ceil())).unwrap_or(0)
 }
 
-/// A pose of the beaver and its silhouette with every interior hole filled.
 #[derive(Debug)]
 pub(crate) struct Figure {
     pub(crate) art: Mask,
@@ -94,7 +81,6 @@ impl Figure {
     }
 }
 
-/// The two eating frames of one branch stage and the silhouette they share.
 #[derive(Debug)]
 struct Column {
     closed: Mask,
@@ -102,10 +88,8 @@ struct Column {
     silhouette: Mask,
 }
 
-/// Every sprite at one cell size.
 #[derive(Debug)]
 pub struct SpriteSet {
-    /// Scaled pixels per baked pixel.
     pub(crate) factor: f32,
     eating: [Column; Stage::COUNT],
     gulp: Figure,
@@ -119,7 +103,6 @@ pub struct SpriteSet {
 }
 
 impl SpriteSet {
-    /// Scales every sprite for a cell `cell_px` pixels wide.
     #[must_use]
     pub fn new(cell_px: f32) -> Self {
         let factor = cell_px / BAKED_CELL;
@@ -143,7 +126,6 @@ impl SpriteSet {
         }
     }
 
-    /// The art and the filled silhouette of `pose`.
     pub(crate) fn of(&self, pose: Pose) -> (&Mask, &Mask) {
         let figure = match pose {
             Pose::Eating(stage, mouth) => {

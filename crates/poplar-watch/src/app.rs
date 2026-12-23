@@ -1,9 +1,3 @@
-//! The running widget: owns the window, scene and state, and handles events.
-//!
-//! `App` is owned by the event loop in `run`, and the window procedure cannot reach it (see
-//! `poplar_win32::window`). Every `&mut App` therefore comes from that loop, one at a time, even
-//! while the tray menu's modal loop is dispatching messages underneath `App::handle`.
-
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -20,10 +14,7 @@ use poplar_win32::process::{self, SingleInstance};
 use poplar_win32::window::{self, Event, MenuCommand, Timer, Window};
 use poplar_win32::{counters, dpi, Error};
 
-/// Runs the widget until it is told to exit. Returns at once if another instance runs.
 pub(crate) fn run() -> Result<(), Error> {
-    // Failing only leaves the window bitmap-stretched on scaled monitors; it is reported in
-    // the tray tooltip rather than stopping the widget.
     let awareness = dpi::enable_per_monitor_awareness().err();
 
     let Some(_instance) = SingleInstance::acquire()? else {
@@ -37,11 +28,8 @@ pub(crate) fn run() -> Result<(), Error> {
         app.report(Activity::Dpi, &error);
     }
 
-    // A portable exe that was moved or deleted after registering would otherwise silently
-    // not start.
     app.record(Activity::Autostart, autostart::repair());
 
-    // Startup touched pages (fonts, shell, loader) the steady state never needs again.
     app.record(Activity::WorkingSet, process::trim_working_set());
 
     while let Some(event) = app.window.next_event() {
@@ -54,44 +42,29 @@ pub(crate) fn run() -> Result<(), Error> {
     Ok(())
 }
 
-/// What the widget was doing when something failed. A later success at the same activity
-/// means the failure is over, so its message is taken off the tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Activity {
-    /// Opting in to per-monitor DPI, done once at startup.
     Dpi,
-    /// Repairing or changing the sign-in entry.
     Autostart,
-    /// Reading the sign-in entry to check the menu item.
     AutostartCheck,
-    /// Trimming the working set, done once at startup.
     WorkingSet,
-    /// Reading the counters and drawing the HUD.
     Sample,
-    /// Drawing and presenting the mascot and scheduling its next frame.
     Animation,
-    /// Adding the tray icon or changing what it shows.
     TrayIcon,
-    /// Showing the tray menu.
     TrayMenu,
-    /// Putting a settings menu choice into effect.
     Settings,
-    /// Placing the window after a display change.
     Layout,
 }
 
-/// Failures that are still current, oldest first, at most one per activity.
 #[derive(Debug, Default)]
 struct Problems(Vec<(Activity, String)>);
 
 impl Problems {
-    /// Records a failure, replacing an earlier one of the same activity.
     fn report(&mut self, activity: Activity, text: String) {
         self.clear(activity);
         self.0.push((activity, text));
     }
 
-    /// Forgets the failure of `activity`, if any. Returns whether there was one.
     fn clear(&mut self, activity: Activity) -> bool {
         let before = self.0.len();
         self.0.retain(|(failed, _)| *failed != activity);
@@ -99,13 +72,11 @@ impl Problems {
         self.0.len() != before
     }
 
-    /// The most recent failure that is still current.
     fn latest(&self) -> Option<&str> {
         self.0.last().map(|(_, text)| text.as_str())
     }
 }
 
-/// Whether the event loop goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
     Continue,
@@ -117,11 +88,7 @@ struct App {
     scene: Scene,
     window: Window,
     config: Config,
-    /// Why `config.toml` is not in effect or a setting was not saved to it, shown in the
-    /// tray.
     config_problem: Option<String>,
-    /// Failures while running that have not been followed by a success at the same
-    /// activity. The latest is shown in the tray.
     runtime_problems: Problems,
     metrics: Metrics,
     mascot: Mascot,
@@ -150,9 +117,7 @@ impl App {
         })
     }
 
-    /// Takes a first reading, draws, shows the window and tray icon, and starts the timers.
     fn start(&mut self) -> Result<(), Error> {
-        // A first reading gives the next sample something to compare against.
         match counters::read() {
             Ok(reading) => {
                 self.metrics.record(reading, Duration::ZERO);
@@ -165,7 +130,6 @@ impl App {
         self.relayout()?;
         self.window.show()?;
 
-        // Explorer may not be running yet at logon; TaskbarCreated adds the icon later.
         let added = self.add_tray_icon();
         self.record(Activity::TrayIcon, added);
 
@@ -181,7 +145,6 @@ impl App {
                 let sampled = self.sample();
                 self.record(Activity::Sample, sampled);
 
-                // After the redraw, so that one shell call carries both pose and figures.
                 (Activity::TrayIcon, self.update_tray_icon())
             }
             Event::Timer(Timer::Frame) => {
@@ -226,7 +189,6 @@ impl App {
         Ok(())
     }
 
-    /// Advances the mascot, draws and presents it, and sets the timer for its next change.
     fn animate(&mut self) {
         let now = self.clock();
         self.mascot.advance(now);
@@ -242,7 +204,6 @@ impl App {
         self.record(Activity::Animation, shown.and(scheduled));
     }
 
-    /// The pose the mascot is in, which the tray icon shows too.
     fn pose(&self) -> Pose {
         self.mascot.frame(self.clock()).pose
     }
@@ -253,25 +214,19 @@ impl App {
         self.window.add_tray_icon(self.pose(), &tooltip)
     }
 
-    /// Brings the tray icon up to date with the latest sample, also after a failure.
     fn update_tray_icon(&mut self) -> Result<(), Error> {
         let tooltip = tooltip(&self.metrics.latest(), self.problem());
 
         self.window.update_tray_icon(self.pose(), &tooltip)
     }
 
-    /// Shows the mascot's pose on the tray icon.
     fn animate_tray_icon(&mut self) {
-        // Success is not recorded: it may only mean that an earlier failure is keeping frames
-        // from being sent, which the next sample's update settles.
         if let Err(error) = self.window.set_tray_pose(self.pose()) {
             self.report(Activity::TrayIcon, &error);
         }
     }
 
-    /// Modal: returns when the menu closes. The choice arrives as a later event.
     fn show_tray_menu(&mut self) -> Result<(), Error> {
-        // An entry that cannot be read is reported, and the item shows unchecked.
         let checked = autostart::is_current();
         let starts_with_windows = checked.as_ref().is_ok_and(|current| *current);
         self.record(Activity::AutostartCheck, checked.map(|_| ()));
@@ -280,8 +235,6 @@ impl App {
             .show_tray_menu(self.problem(), &self.config, starts_with_windows)
     }
 
-    /// Puts a settings menu choice into effect and saves it for the next launch. A failed
-    /// save is shown in the tray, and the choice stays in effect for this run regardless.
     fn choose(&mut self, choice: Choice) -> Result<(), Error> {
         choice.apply(&mut self.config);
 
@@ -296,7 +249,6 @@ impl App {
         self.relayout()
     }
 
-    /// Rebuilds the scene if the DPI changed, then moves the window to its corner.
     fn relayout(&mut self) -> Result<(), Error> {
         let scale = self.window.scale()?;
 
@@ -320,19 +272,15 @@ impl App {
         self.window.present(self.scene.surface(), self.position)
     }
 
-    /// What the tray shows as wrong, if anything.
     fn problem(&self) -> Option<&str> {
         let config = self.config_problem.as_deref();
 
         config.or(self.runtime_problems.latest())
     }
 
-    /// Shows the failure of `outcome` in the tray, or takes an earlier failure of the same
-    /// activity off it once `activity` succeeds.
     fn record<E: fmt::Display>(&mut self, activity: Activity, outcome: Result<(), E>) {
         match outcome {
             Ok(()) => {
-                // Only a change is worth a shell call; most successes clear nothing.
                 if self.runtime_problems.clear(activity) {
                     self.refresh_tooltip();
                 }
@@ -341,18 +289,14 @@ impl App {
         }
     }
 
-    /// Remembers a failure so the tray can show it. The widget keeps running.
     fn report(&mut self, activity: Activity, error: &impl fmt::Display) {
         self.runtime_problems.report(activity, error.to_string());
         self.refresh_tooltip();
     }
 
-    /// Shows a change of the current problem at once, rather than with the next sample.
     fn refresh_tooltip(&mut self) {
         let tooltip = tooltip(&self.metrics.latest(), self.problem());
 
-        // Recording a failure here would come straight back to this function. The next
-        // sample's update tries again and records how that went.
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the next sample's update tries again and records the outcome"
@@ -361,10 +305,6 @@ impl App {
     }
 }
 
-/// The tray tooltip: the program's name, the load, and what is wrong, if anything.
-///
-/// Each figure has a line of its own, so that the name is always the longest line and the
-/// tooltip keeps its width while the figures change.
 fn tooltip(sample: &Sample, problem: Option<&str>) -> String {
     let (cpu, ram) = (sample.cpu, sample.memory.used);
     let usage = format!("{DISPLAY_NAME}\nCPU {cpu}\nRAM {ram}");
@@ -408,7 +348,6 @@ mod tests {
         assert_eq!(problems.latest(), Some("counters failed"));
         assert!(problems.clear(Activity::Sample));
 
-        // The tray failure is still current, so it shows again.
         assert_eq!(problems.latest(), Some("tray add failed"));
         assert!(!problems.clear(Activity::Sample));
 

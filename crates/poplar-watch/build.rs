@@ -1,11 +1,3 @@
-//! Links `assets/icon/app.ico` into the executable as an icon resource, which Explorer shows
-//! as the file icon, and a version resource, whose description Task Manager and the startup
-//! apps list show as the name.
-//!
-//! The resources go into a COFF object with a `.rsrc` section, the form `windres` and
-//! `cvtres` produce, so no resource compiler is needed. The linker takes it like any other
-//! object.
-
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -18,44 +10,32 @@ mod product;
 
 use product::DISPLAY_NAME;
 
-/// The icon file, relative to this crate's directory, where Cargo runs build scripts.
 const ICON_FILE: &str = "../../assets/icon/app.ico";
 
-/// Id of the icon group. Explorer shows the group with the lowest id as the file icon.
 const APP_ICON: u16 = 1;
 
-/// Resource type ids from `winuser.h`.
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const RT_VERSION: u16 = 16;
 
-/// `VS_VERSION_INFO`, the only id a version resource has.
 const VERSION_INFO: u16 = 1;
 
-/// String table key and translation for US English text in UTF-16 (code page 1200). Windows
-/// falls back to this table whatever the UI language.
 const STRING_TABLE: &str = "040904B0";
 const TRANSLATION: u32 = 0x04B0_0409;
 
-/// `VS_FIXEDFILEINFO` fields: its signature and structure version, every defined flag
-/// bit, a Win32 program on Windows NT, and an application.
 const VS_FFI_SIGNATURE: u32 = 0xFEEF_04BD;
 const VS_FFI_STRUCVERSION: u32 = 0x0001_0000;
 const VS_FFI_FILEFLAGSMASK: u32 = 0x3F;
 const VOS_NT_WINDOWS32: u32 = 0x0004_0004;
 const VFT_APP: u32 = 1;
 
-/// `wType` of a version node: binary or text value.
 const BINARY_VALUE: u16 = 0;
 const TEXT_VALUE: u16 = 1;
 
-/// `LANG_NEUTRAL`: `FindResource` tries the neutral language first, whatever the UI language.
 const LANGUAGE: u32 = 0;
 
-/// Subdirectory flag in a resource directory entry's offset.
 const SUBDIRECTORY: u32 = 0x8000_0000;
 
-/// Sizes of the fixed records, in bytes.
 const ICON_FILE_HEADER: usize = 6;
 const ICON_FILE_ENTRY: usize = 16;
 const RESOURCE_DIRECTORY: usize = 16;
@@ -65,12 +45,10 @@ const COFF_HEADER: usize = 20;
 const SECTION_HEADER: usize = 40;
 const RELOCATION: usize = 10;
 
-/// `.rsrc` holds initialised, read-only data aligned to 4 bytes.
 const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
 const IMAGE_SCN_ALIGN_4BYTES: u32 = 0x0030_0000;
 const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
 
-/// `IMAGE_SYM_CLASS_STATIC`: the section symbol the relocations refer to.
 const IMAGE_SYM_CLASS_STATIC: u8 = 3;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -90,14 +68,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         data: version_info()?,
     });
 
-    // The resource directory lists types and ids in ascending order.
     resources.sort_by_key(|resource| (resource.kind, resource.id));
 
     let object = coff_object(machine, &resources)?;
     let object_path = out_dir.join("poplar-watch-resources.o");
     std::fs::write(&object_path, object)?;
 
-    // Only the executable carries the resources; test harnesses have no use for them.
     directive(&format!(
         "cargo:rustc-link-arg-bins={}",
         object_path.display()
@@ -106,12 +82,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Cargo reads build script directives from standard output.
 fn directive(line: &str) {
     println!("{line}");
 }
 
-/// The target's COFF machine type and the relocation that stores an image-relative address.
 #[derive(Debug, Clone, Copy)]
 struct Machine {
     id: u16,
@@ -121,11 +95,8 @@ struct Machine {
 impl Machine {
     fn for_arch(arch: &str) -> Option<Self> {
         let (id, image_relative_reloc) = match arch {
-            // IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB
             "x86_64" => (0x8664, 0x0003),
-            // IMAGE_FILE_MACHINE_I386, IMAGE_REL_I386_DIR32NB
             "x86" => (0x014C, 0x0007),
-            // IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB
             "aarch64" => (0xAA64, 0x0002),
             _ => return None,
         };
@@ -137,7 +108,6 @@ impl Machine {
     }
 }
 
-/// One resource: its type, its id and its bytes.
 #[derive(Debug)]
 struct Resource {
     kind: u16,
@@ -145,17 +115,12 @@ struct Resource {
     data: Vec<u8>,
 }
 
-/// One image of an `.ico` file.
 #[derive(Debug)]
 struct IconImage {
-    /// Width, height, colour count, reserved, planes, bit count and byte size: the part of
-    /// the file's directory entry that the resource's group directory repeats as is.
     description: [u8; 12],
     data: Vec<u8>,
 }
 
-/// Every image of an icon file, as it is, in an `RT_ICON`, plus the `RT_GROUP_ICON` that lists
-/// them under `group_id`.
 fn icon_resources(group_id: u16, path: &Path) -> Result<Vec<Resource>, Box<dyn Error>> {
     let images = read_icon_file(path)?;
 
@@ -186,8 +151,6 @@ fn icon_resources(group_id: u16, path: &Path) -> Result<Vec<Resource>, Box<dyn E
     Ok(resources)
 }
 
-/// The `VS_VERSIONINFO` resource: the package version, and the display name as both file
-/// description and product name.
 fn version_info() -> Result<Vec<u8>, Box<dyn Error>> {
     let part = |name: &str| -> Result<u32, Box<dyn Error>> {
         Ok(u32::from(std::env::var(name)?.parse::<u16>()?))
@@ -250,7 +213,6 @@ fn version_info() -> Result<Vec<u8>, Box<dyn Error>> {
     )
 }
 
-/// A `String` node: a key and a NUL-terminated UTF-16 value, its length counted in units.
 fn text_node(key: &str, value: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let units: Vec<u16> = value.encode_utf16().chain([0]).collect();
     let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
@@ -258,8 +220,6 @@ fn text_node(key: &str, value: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     version_node(key, TEXT_VALUE, &bytes, units.len(), &[])
 }
 
-/// One node of a version resource: length, value length, type, NUL-terminated UTF-16 key,
-/// then the value and the children, each starting on a 4-byte boundary.
 fn version_node(
     key: &str,
     kind: u16,
@@ -321,8 +281,6 @@ fn read_icon_file(path: &Path) -> Result<Vec<IconImage>, Box<dyn Error>> {
         .collect()
 }
 
-/// A COFF object with one `.rsrc` section holding `resources`, which must be sorted by type
-/// and id.
 fn coff_object(machine: Machine, resources: &[Resource]) -> Result<Vec<u8>, Box<dyn Error>> {
     let section = ResourceSection::new(resources)?;
 
@@ -332,7 +290,6 @@ fn coff_object(machine: Machine, resources: &[Resource]) -> Result<Vec<u8>, Box<
 
     let mut object = Vec::new();
 
-    // File header: one section, one symbol, no optional header.
     put_u16(&mut object, machine.id);
     put_u16(&mut object, 1);
     put_u32(&mut object, 0);
@@ -341,7 +298,6 @@ fn coff_object(machine: Machine, resources: &[Resource]) -> Result<Vec<u8>, Box<
     put_u16(&mut object, 0);
     put_u16(&mut object, 0);
 
-    // Section header.
     object.extend_from_slice(b".rsrc\0\0\0");
     put_u32(&mut object, 0);
     put_u32(&mut object, 0);
@@ -358,15 +314,12 @@ fn coff_object(machine: Machine, resources: &[Resource]) -> Result<Vec<u8>, Box<
 
     object.extend_from_slice(&section.bytes);
 
-    // Each data entry's offset holds its position in the section; the relocation against
-    // the section symbol turns it into an address relative to the image base.
     for &at in &section.relocations {
         put_u32(&mut object, at);
         put_u32(&mut object, 0);
         put_u16(&mut object, machine.image_relative_reloc);
     }
 
-    // Symbol 0: the section itself.
     object.extend_from_slice(b".rsrc\0\0\0");
     put_u32(&mut object, 0);
     put_u16(&mut object, 1);
@@ -374,17 +327,13 @@ fn coff_object(machine: Machine, resources: &[Resource]) -> Result<Vec<u8>, Box<
     object.push(IMAGE_SYM_CLASS_STATIC);
     object.push(0);
 
-    // An empty string table is just its own 4-byte length.
     put_u32(&mut object, 4);
 
     Ok(object)
 }
 
-/// The bytes of a `.rsrc` section: a three-level directory (type, id, language), one data
-/// entry per resource, then the resource bytes.
 struct ResourceSection {
     bytes: Vec<u8>,
-    /// Offsets of the fields that hold section offsets and need relocating.
     relocations: Vec<u32>,
 }
 
@@ -464,7 +413,6 @@ fn directory_len(entries: usize) -> usize {
     RESOURCE_DIRECTORY + entries * RESOURCE_DIRECTORY_ENTRY
 }
 
-/// A resource directory header with `id_entries` entries, all named by id.
 fn put_directory(out: &mut Vec<u8>, id_entries: usize) -> Result<(), Box<dyn Error>> {
     put_u32(out, 0);
     put_u32(out, 0);

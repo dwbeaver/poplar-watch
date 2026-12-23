@@ -1,9 +1,3 @@
-//! The widget's pixels.
-//!
-//! A premultiplied 32-bit top-down DIB selected into a memory DC, so `UpdateLayeredWindow`
-//! can present it, with a GDI+ bitmap drawing straight into the same memory. Going through
-//! the DC instead would lose the alpha channel.
-
 use std::path::Path;
 use std::ptr::{self, NonNull};
 
@@ -16,15 +10,10 @@ use windows::Win32::Graphics::Gdi::{
 use crate::gdiplus::{Bitmap, Graphics};
 use crate::{os, struct_size, Error};
 
-/// `HGDI_ERROR` from `wingdi.h`, which `SelectObject` returns on failure for some handles.
-/// The `windows` crate does not define it.
 const HGDI_ERROR: isize = -1;
 
-/// Pixels as `0xAARRGGBB` words, premultiplied, top row first, rows packed without padding.
 #[derive(Debug)]
 pub struct Surface {
-    // Field order is drop order: GDI+ lets go of the pixels before the DIB frees them, and the
-    // DIB is deselected before its DC is deleted.
     graphics: Graphics,
     bitmap: Bitmap,
     dib: DibSection,
@@ -34,12 +23,6 @@ pub struct Surface {
 }
 
 impl Surface {
-    /// A transparent surface of `width` x `height` pixels whose GDI+ drawing is in DIPs at
-    /// `scale` pixels per DIP.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn new(width: usize, height: usize, scale: f32) -> Result<Self, Error> {
         let oversized = |source| Error::Oversized {
             call: "CreateDIBSection",
@@ -50,7 +33,6 @@ impl Surface {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: struct_size::<BITMAPINFOHEADER>(),
                 biWidth: i32::try_from(width).map_err(oversized)?,
-                // Negative height makes the DIB top-down, matching GDI+ and the masks.
                 biHeight: -i32::try_from(height).map_err(oversized)?,
                 biPlanes: 1,
                 biBitCount: 32,
@@ -104,16 +86,10 @@ impl Surface {
         self.height
     }
 
-    /// Draws into the pixels with GDI+, in DIPs.
     pub fn graphics(&mut self) -> &mut Graphics {
         &mut self.graphics
     }
 
-    /// The pixels, after any pending GDI+ drawing has landed.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn pixels_mut(&mut self) -> Result<&mut [u32], Error> {
         self.graphics.flush()?;
 
@@ -127,23 +103,16 @@ impl Surface {
         Ok(pixels)
     }
 
-    /// Writes the pixels as a PNG file.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn save_png(&mut self, path: &Path) -> Result<(), Error> {
         self.graphics.flush()?;
         self.bitmap.save_png(path)
     }
 
-    /// The memory DC the pixels are selected into, for presenting.
     pub(super) fn dc(&self) -> HDC {
         self.dc.0
     }
 }
 
-/// A memory device context, deleted on drop.
 #[derive(Debug)]
 struct MemoryDc(HDC);
 
@@ -171,7 +140,6 @@ impl Drop for MemoryDc {
     }
 }
 
-/// A DIB section selected into a memory DC; deselected and deleted on drop.
 #[derive(Debug)]
 struct DibSection {
     dc: HDC,
@@ -194,8 +162,6 @@ impl DibSection {
         // may be selected into a memory DC.
         let previous = unsafe { SelectObject(dc.0, bitmap) };
 
-        // Selection fails (null or HGDI_ERROR) on a bad handle; then nothing would ever be
-        // presented, so it is an error rather than a blank widget.
         if previous.is_invalid() || previous.0 as isize == HGDI_ERROR {
             delete_bitmap(bitmap);
 
@@ -219,14 +185,12 @@ impl Drop for DibSection {
         // alive because the surface drops it after this.
         let restored = unsafe { SelectObject(self.dc, self.previous) };
 
-        // Restoring a handle the DC itself returned fails only if a handle was corrupted.
         debug_assert!(!restored.is_invalid(), "SelectObject failed to restore");
 
         delete_bitmap(self.bitmap);
     }
 }
 
-/// Deletes a bitmap that is not selected into any DC.
 fn delete_bitmap(bitmap: HBITMAP) {
     // SAFETY: callers pass a bitmap they own, created by CreateDIBSection and no longer
     // selected anywhere, and never use it again.

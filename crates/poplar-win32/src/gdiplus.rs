@@ -1,8 +1,3 @@
-//! Safe owners for the GDI+ objects the widget draws with, each freed in `Drop`.
-//!
-//! GDI+ is started once and never shut down. Shutting it down while any object lives is
-//! undefined behaviour, and a session that lasts as long as the process rules that out.
-
 use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::ptr::{self, NonNull};
@@ -29,21 +24,14 @@ use windows::Win32::Graphics::GdiPlus::{
 
 use crate::Error;
 
-/// `PixelFormat32bppPARGB` from `gdipluspixelformats.h`: 32-bit premultiplied BGRA, the
-/// layout `UpdateLayeredWindow` expects. The `windows` crate does not define it.
 const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
 
-/// Class id of the built-in PNG encoder, `image/png`.
 const PNG_ENCODER: GUID = GUID::from_u128(0x557c_f406_1a04_11d3_9a73_0000_f81e_f32e);
 
-/// Longest text drawn in one call, in UTF-16 units. HUD strings are under 20; longer text is
-/// cut rather than allocated.
 const MAX_TEXT: usize = 64;
 
-/// Most points one polyline can have. The CPU graph needs 60.
 const MAX_POINTS: usize = 64;
 
-/// Width of the layout rectangle text is aligned in. Text never comes near it.
 const TEXT_BOX: f32 = 1000.0;
 
 fn check(call: &'static str, status: Status) -> Result<(), Error> {
@@ -57,12 +45,10 @@ fn check(call: &'static str, status: Status) -> Result<(), Error> {
     }
 }
 
-/// Turns the out pointer of a successful create call into an owner.
 fn created<T>(call: &'static str, raw: *mut T) -> Result<NonNull<T>, Error> {
     NonNull::new(raw).ok_or(Error::NoObject { call })
 }
 
-/// Starts GDI+ for the rest of the process the first time anything needs it.
 fn start() -> Result<(), Error> {
     static SESSION: OnceLock<Result<usize, i32>> = OnceLock::new();
 
@@ -94,25 +80,16 @@ fn start() -> Result<(), Error> {
     }
 }
 
-/// ARGB for white at `opacity`. Everything is drawn as white coverage and inked later.
 fn white(opacity: f32) -> u32 {
     let alpha = u32::from(poplar_core::raster::unit_to_byte(opacity));
 
     alpha << 24 | 0x00FF_FFFF
 }
 
-/// A GDI+ bitmap drawing straight into memory owned by someone else.
 #[derive(Debug)]
 pub(super) struct Bitmap(NonNull<GpBitmap>);
 
 impl Bitmap {
-    /// Wraps premultiplied 32-bit BGRA pixels, top row first.
-    ///
-    /// # Safety
-    ///
-    /// `pixels` must point at `height` rows of `width` pixels with no padding, stay valid for
-    /// the bitmap's whole life, and not be read or written through any other path while a
-    /// GDI+ call that uses the bitmap runs.
     pub(super) unsafe fn over_pixels(
         width: usize,
         height: usize,
@@ -123,7 +100,6 @@ impl Bitmap {
         start()?;
 
         let oversized = |source| Error::Oversized { call: CALL, source };
-        // Four bytes per pixel; a product past `usize` is out of range for `i32` as well.
         let stride = i32::try_from(width.saturating_mul(4)).map_err(oversized)?;
         let width = i32::try_from(width).map_err(oversized)?;
         let height = i32::try_from(height).map_err(oversized)?;
@@ -151,7 +127,6 @@ impl Bitmap {
         self.0.as_ptr().cast()
     }
 
-    /// Writes the bitmap as a PNG file.
     pub(super) fn save_png(&self, path: &Path) -> Result<(), Error> {
         let path = HSTRING::from(path.as_os_str());
 
@@ -169,12 +144,10 @@ impl Drop for Bitmap {
         // SAFETY: the bitmap was created by GDI+ and is disposed exactly once, here.
         let status = unsafe { GdipDisposeImage(self.as_image()) };
 
-        // Disposing fails only for an invalid object, which ownership rules out.
         debug_assert_eq!(status.0, 0, "GdipDisposeImage");
     }
 }
 
-/// Draws into one bitmap, in DIPs: the device scale is applied by the world transform.
 #[derive(Debug)]
 pub struct Graphics {
     raw: NonNull<GpGraphics>,
@@ -184,9 +157,7 @@ pub struct Graphics {
 }
 
 impl Graphics {
-    /// A drawing context for `bitmap`. The surface that owns both drops this first.
     pub(super) fn for_bitmap(bitmap: &Bitmap, scale: f32) -> Result<Self, Error> {
-        // Made first: once the graphics object exists, nothing may fail before `Self` owns it.
         let format = StringFormat::new()?;
         let mut raw = ptr::null_mut();
 
@@ -207,7 +178,6 @@ impl Graphics {
         let status = unsafe { GdipSetSmoothingMode(graphics.raw.as_ptr(), SmoothingModeAntiAlias) };
         check("GdipSetSmoothingMode", status)?;
 
-        // ClearType needs an opaque background to blend against; grayscale works on alpha.
         // SAFETY: `graphics.raw` is a non-null GDI+ object this value owns and frees only in `Drop`,
         // so it is alive; the call takes it and plain values only.
         let status =
@@ -219,13 +189,11 @@ impl Graphics {
         Ok(graphics)
     }
 
-    /// Pixels per DIP.
     #[must_use]
     pub fn scale(&self) -> f32 {
         self.scale
     }
 
-    /// Completes all pending drawing so the pixels can be read.
     pub(super) fn flush(&mut self) -> Result<(), Error> {
         // SAFETY: `self.raw` is a non-null GDI+ object this value owns and frees only in `Drop`,
         // so it is alive; the call takes it and plain values only.
@@ -234,7 +202,6 @@ impl Graphics {
         check("GdipFlush", status)
     }
 
-    /// Back to plain DIPs.
     fn reset_transform(&self) -> Result<(), Error> {
         // SAFETY: `self.raw` is a non-null GDI+ object this value owns and frees only in `Drop`,
         // so it is alive; the call takes it and plain values only.
@@ -250,11 +217,6 @@ impl Graphics {
         check("GdipScaleWorldTransform", status)
     }
 
-    /// Draws one line of text with its baseline at `baseline` and its left edge at `x`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn text(
         &mut self,
         font: &Font,
@@ -269,8 +231,6 @@ impl Graphics {
             Height: TEXT_BOX,
         };
 
-        // Text longer than the buffer is cut, which `Utf16Line` does without failing; only a
-        // failing `Display` implementation makes this an error.
         let mut line = Utf16Line::default();
         line.write_fmt(text).map_err(|fmt::Error| Error::Format)?;
 
@@ -292,11 +252,6 @@ impl Graphics {
         check("GdipDrawString", status)
     }
 
-    /// Width of `text` in `font`, in DIPs.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn measure(&mut self, font: &Font, text: fmt::Arguments<'_>) -> Result<f32, Error> {
         let mut line = Utf16Line::default();
         line.write_fmt(text).map_err(|fmt::Error| Error::Format)?;
@@ -333,12 +288,6 @@ impl Graphics {
         Ok(bounds.Width)
     }
 
-    /// Runs `draw` with the drawing moved to `origin` and magnified by `zoom` around it, so
-    /// shapes defined on their own grid, or one font at every size, can be drawn in place.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed, or what `draw` returned.
     pub fn zoomed(
         &mut self,
         (x, y): (f32, f32),
@@ -363,11 +312,6 @@ impl Graphics {
         drawn
     }
 
-    /// Runs `draw` with drawing confined to a rectangle. The clip edge is not antialiased.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed, or what `draw` returned.
     pub fn clipped(
         &mut self,
         (x, y): (f32, f32),
@@ -390,8 +334,6 @@ impl Graphics {
         drawn
     }
 
-    /// Copies `points` into the fixed point buffer and returns how many were taken. Points
-    /// past `MAX_POINTS` are dropped.
     fn load_points(&mut self, points: impl IntoIterator<Item = (f32, f32)>) -> i32 {
         let mut count = 0;
 
@@ -403,11 +345,6 @@ impl Graphics {
         count
     }
 
-    /// Draws connected line segments through `points`. Points past `MAX_POINTS` are dropped.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn polyline(
         &mut self,
         pen: &Pen,
@@ -429,11 +366,6 @@ impl Graphics {
         check("GdipDrawLines", status)
     }
 
-    /// Draws the outline of the polygon through `points`, closed back to the first.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn polygon(
         &mut self,
         pen: &Pen,
@@ -455,11 +387,6 @@ impl Graphics {
         check("GdipDrawPolygon", status)
     }
 
-    /// Fills the polygon through `points`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn fill_polygon(
         &mut self,
         brush: &SolidBrush,
@@ -483,12 +410,6 @@ impl Graphics {
         check("GdipFillPolygon", status)
     }
 
-    /// Draws part of a circle from `start` through `sweep` degrees, clockwise from the
-    /// positive x axis.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn arc(
         &mut self,
         pen: &Pen,
@@ -516,9 +437,6 @@ impl Graphics {
         check("GdipDrawArc", status)
     }
 
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn circle(&mut self, pen: &Pen, (x, y): (f32, f32), radius: f32) -> Result<(), Error> {
         let side = 2.0 * radius;
 
@@ -538,9 +456,6 @@ impl Graphics {
         check("GdipDrawEllipse", status)
     }
 
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn fill_circle(
         &mut self,
         brush: &SolidBrush,
@@ -565,11 +480,6 @@ impl Graphics {
         check("GdipFillEllipse", status)
     }
 
-    /// Draws a cubic Bézier curve: start, two control points, end.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn bezier(&mut self, pen: &Pen, points: [(f32, f32); 4]) -> Result<(), Error> {
         let [(x1, y1), (x2, y2), (x3, y3), (x4, y4)] = points;
 
@@ -593,9 +503,6 @@ impl Graphics {
         check("GdipDrawBezier", status)
     }
 
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn fill_rect(
         &mut self,
         brush: &SolidBrush,
@@ -628,7 +535,6 @@ impl Drop for Graphics {
     }
 }
 
-/// UTF-16 text in a fixed buffer, so drawing text never allocates.
 struct Utf16Line {
     units: [u16; MAX_TEXT],
     len: usize,
@@ -664,8 +570,6 @@ impl fmt::Write for Utf16Line {
     }
 }
 
-/// Typographic string format: left-aligned, no padding around the text, no wrapping, no
-/// clipping.
 #[derive(Debug)]
 struct StringFormat {
     raw: NonNull<GpStringFormat>,
@@ -713,7 +617,6 @@ impl Drop for StringFormat {
     }
 }
 
-/// The faces of Segoe UI the widget uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Face {
     Semibold,
@@ -749,23 +652,16 @@ impl Drop for FontFamily {
     }
 }
 
-/// A font with its em size in DIPs, and how far its baseline sits below the top of a line.
 #[derive(Debug)]
 pub struct Font {
     raw: NonNull<GpFont>,
     ascent: f32,
-    /// Kept alive for the font's sake: the font refers to its family.
     _family: FontFamily,
 }
 
 impl Font {
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn new(face: Face, em: f32) -> Result<Self, Error> {
         let (family, style): (FontFamily, FontStyle) = match face {
-            // GDI+ exposes the semibold weight only as a family of its own. It ships with
-            // every supported Windows; if it is missing, creating the font fails and says so.
             Face::Semibold => (
                 FontFamily::named(w!("Segoe UI Semibold"))?,
                 FontStyleRegular,
@@ -789,7 +685,6 @@ impl Font {
 
         let mut raw = ptr::null_mut();
 
-        // The unit is pixels of world space, which the world transform makes DIPs.
         // SAFETY: `family.raw` is a non-null family owned by `family`; `raw` is a local out
         // pointer that receives a new font this function takes ownership of.
         let status =
@@ -813,16 +708,12 @@ impl Drop for Font {
     }
 }
 
-/// A solid white fill whose opacity sets the coverage it draws.
 #[derive(Debug)]
 pub struct SolidBrush {
     raw: NonNull<GpSolidFill>,
 }
 
 impl SolidBrush {
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn new() -> Result<Self, Error> {
         start()?;
 
@@ -836,9 +727,6 @@ impl SolidBrush {
         created("GdipCreateSolidFill", raw).map(|raw| Self { raw })
     }
 
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn set_opacity(&mut self, opacity: f32) -> Result<(), Error> {
         // SAFETY: `self.raw` is a non-null GDI+ object this value owns and frees only in `Drop`,
         // so it is alive; the call takes it and plain values only.
@@ -857,22 +745,17 @@ impl Drop for SolidBrush {
     }
 }
 
-/// A white pen with round joins and caps, its width in DIPs.
 #[derive(Debug)]
 pub struct Pen {
     raw: NonNull<GpPen>,
 }
 
 impl Pen {
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the GDI+ call that failed.
     pub fn new(width: f32) -> Result<Self, Error> {
         start()?;
 
         let mut raw = ptr::null_mut();
 
-        // World units, so the width scales with the DIP transform.
         // SAFETY: `raw` is a local out pointer that receives a new object this function takes
         // ownership of; the other arguments are plain values.
         let status = unsafe { GdipCreatePen1(white(1.0), width, UnitWorld, &raw mut raw) };

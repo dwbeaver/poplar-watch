@@ -1,11 +1,7 @@
-//! Ink: everything is drawn as coverage, then painted in one ink colour with a thin dark
-//! outline so it stays legible on bright and dark wallpapers alike.
-
 use std::fmt;
 
 use crate::raster::{unit_to_byte, Disk, Mask, Region};
 
-/// An opaque colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb {
     pub red: u8,
@@ -14,7 +10,6 @@ pub struct Rgb {
 }
 
 impl Rgb {
-    /// The colour `0xRRGGBB`, as `#RRGGBB` is written. The top byte is ignored.
     #[must_use]
     pub const fn from_hex(value: u32) -> Self {
         let [_, red, green, blue] = value.to_be_bytes();
@@ -22,7 +17,6 @@ impl Rgb {
         Self { red, green, blue }
     }
 
-    /// Parses `#RRGGBB`; the `#` is optional. `None` for anything else.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let hex = text.trim();
@@ -46,14 +40,12 @@ impl Rgb {
     }
 }
 
-/// `#RRGGBB`, the form `parse` reads.
 impl fmt::Display for Rgb {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "#{:02X}{:02X}{:02X}", self.red, self.green, self.blue)
     }
 }
 
-/// The two colours everything is painted with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub ink: Rgb,
@@ -78,11 +70,6 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// Paints `region` of `pixels` (premultiplied `0xAARRGGBB`, same size as the masks).
-    ///
-    /// `coverage` is where ink goes. The outline colour shows from under the ink wherever
-    /// `grown` (the coverage grown by the outline width) or `backing` (areas that must read
-    /// as solid, such as the inside of the mascot's silhouette) is set.
     pub fn paint(
         self,
         coverage: &Mask,
@@ -123,28 +110,17 @@ impl Theme {
     }
 }
 
-/// Coverage from which the outline around ink is at full strength: the HUD's dim ink. Dim
-/// text then gets the same dark edge as full ink and reads as solid grey on any wallpaper,
-/// where an outline as faint as its ink would let a bright wallpaper wash it out. Fainter
-/// ink (the graph's area, the dividers, fading sleep letters) keeps a proportionally
-/// fainter outline.
 const OUTLINE_FULL_FROM: f32 = crate::hud::DIM;
 
-/// Outline width in DIPs.
 const OUTLINE_DIP: f32 = 1.0;
 
-/// Added to the outline radius in pixels. The disk's edge fades over a pixel, so at 1x a
-/// plain one-pixel radius gives a glyph's direct neighbours only half the outline, which
-/// washes out on bright wallpaper. This brings them close to full.
 const OUTLINE_EDGE_PX: f32 = 0.4;
 
-/// The disk coverage is grown by to make the outline.
 #[must_use]
 pub fn outline_disk(scale: f32) -> Disk {
     Disk::new(OUTLINE_DIP * scale.max(1.0) + OUTLINE_EDGE_PX)
 }
 
-/// Composites premultiplied pixels over an opaque background, leaving them opaque.
 pub fn flatten(pixels: &mut [u32], background: Rgb) {
     let back = background.channels();
 
@@ -157,7 +133,6 @@ pub fn flatten(pixels: &mut [u32], background: Rgb) {
     }
 }
 
-/// Turns premultiplied pixels into ones with straight alpha, the form icons are made from.
 pub(crate) fn unpremultiply(pixels: &mut [u32]) {
     for pixel in pixels {
         let [alpha, red, green, blue] = unpack(*pixel);
@@ -168,7 +143,6 @@ pub(crate) fn unpremultiply(pixels: &mut [u32]) {
     }
 }
 
-/// Packs premultiplied channels in 0.0..=1.0 into `0xAARRGGBB`.
 fn pack(alpha: f32, red: f32, green: f32, blue: f32) -> u32 {
     u32::from_be_bytes([alpha, red, green, blue].map(unit_to_byte))
 }

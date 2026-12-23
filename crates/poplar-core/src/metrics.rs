@@ -1,6 +1,3 @@
-//! System load figures computed from raw OS counters. Pure arithmetic: the counters are read
-//! in `poplar_win32::counters` and handed in, so everything here is testable without Windows.
-
 pub mod cpu;
 pub mod history;
 pub mod memory;
@@ -14,14 +11,12 @@ use history::History;
 use memory::{MemoryStatus, MemoryUsage};
 use network::{NetMeter, NetTotals, Throughput};
 
-/// A share of something, always within 0..=100.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
 pub struct Percent(f32);
 
 impl Percent {
     pub const ZERO: Self = Self(0.0);
 
-    /// Clamps into 0..=100. NaN becomes 0.
     #[must_use]
     pub fn new(value: f32) -> Self {
         if value.is_nan() {
@@ -47,23 +42,19 @@ impl Percent {
     }
 }
 
-/// Whole percent, as the HUD and the tray tooltip show it: `48%`.
 impl fmt::Display for Percent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:.0}%", self.0)
     }
 }
 
-/// One reading of every raw counter, taken together.
 #[derive(Debug, Clone, Copy)]
 pub struct Reading {
     pub cpu: CpuTimes,
     pub memory: MemoryStatus,
-    /// `None` when the interface table could not be read this time.
     pub network: Option<NetTotals>,
 }
 
-/// What the HUD shows for one sampling period.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Sample {
     pub cpu: Percent,
@@ -71,7 +62,6 @@ pub struct Sample {
     pub network: Throughput,
 }
 
-/// Turns successive readings into samples and keeps the CPU history for the graph.
 #[derive(Debug, Default)]
 pub struct Metrics {
     cpu: CpuMeter,
@@ -81,7 +71,6 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// Records a reading taken `elapsed` after the previous one.
     pub fn record(&mut self, reading: Reading, elapsed: Duration) -> Sample {
         let cpu = self.cpu.update(reading.cpu);
         let memory = MemoryUsage::from_status(reading.memory);

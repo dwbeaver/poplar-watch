@@ -1,9 +1,5 @@
-//! CPU load from the system-wide idle, kernel and user time counters.
-
 use super::Percent;
 
-/// Cumulative processor times summed over all cores, in 100 ns units, as `GetSystemTimes`
-/// reports them. Kernel time includes idle time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CpuTimes {
     pub idle: u64,
@@ -11,15 +7,12 @@ pub struct CpuTimes {
     pub user: u64,
 }
 
-/// Remembers the previous reading so each update yields the load since then.
 #[derive(Debug, Default)]
 pub(crate) struct CpuMeter {
     previous: Option<CpuTimes>,
 }
 
 impl CpuMeter {
-    /// Load since the previous update. The first update, and an update with no elapsed
-    /// processor time, report zero.
     pub(crate) fn update(&mut self, now: CpuTimes) -> Percent {
         let Some(previous) = self.previous.replace(now) else {
             return Percent::ZERO;
@@ -38,7 +31,6 @@ impl CpuMeter {
     }
 }
 
-/// `part / whole` for counter deltas.
 #[expect(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -69,7 +61,6 @@ mod tests {
         let mut meter = CpuMeter::default();
         meter.update(times(1_000, 2_000, 1_000));
 
-        // 400 of the 1000 new ticks were idle; kernel time includes idle.
         let load = meter.update(times(1_400, 2_700, 1_300));
 
         assert!((load.value() - 60.0).abs() < 1e-4);

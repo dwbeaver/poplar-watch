@@ -1,5 +1,3 @@
-//! Per-monitor DPI awareness, and the scale factor that follows from a DPI value.
-
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::HiDpi::{
@@ -9,10 +7,8 @@ use windows::Win32::UI::HiDpi::{
 
 use crate::{os, Error};
 
-/// DPI at 100% scaling.
 const BASE_DPI: u16 = 96;
 
-/// DPI of the primary monitor, where the main taskbar and its notification area are.
 pub(crate) fn primary_monitor_dpi() -> Result<u32, Error> {
     // SAFETY: takes plain values only; with this flag it always returns a monitor, and a
     // monitor handle needs no release.
@@ -28,20 +24,12 @@ pub(crate) fn primary_monitor_dpi() -> Result<u32, Error> {
     Ok(dpi_x)
 }
 
-/// Opts into per-monitor v2 awareness, so the window gets physical pixels and a
-/// `WM_DPICHANGED` instead of being bitmap-stretched by the system.
-///
-/// # Errors
-///
-/// Returns the [`Error`] of the Win32 call that failed.
 pub fn enable_per_monitor_awareness() -> Result<(), Error> {
     // SAFETY: no pointers; fails harmlessly if awareness was already set.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }
         .map_err(os("SetProcessDpiAwarenessContext"))
 }
 
-/// Pixels per DIP for a DPI value. Values below 96 (including 0, which `GetDpiForWindow`
-/// returns for an invalid window) count as 100%.
 pub(crate) fn scale_for_dpi(dpi: u32) -> f32 {
     let dpi = u16::try_from(dpi).unwrap_or(u16::MAX).max(BASE_DPI);
 

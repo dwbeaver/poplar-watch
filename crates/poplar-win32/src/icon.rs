@@ -1,22 +1,14 @@
-//! Icons made from pixels.
-
 use windows::Win32::Foundation::TRUE;
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP};
 use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, HICON, ICONINFO};
 
 use crate::{os, Error};
 
-/// An icon, destroyed on drop.
 #[derive(Debug)]
 pub(super) struct Icon(HICON);
 
 impl Icon {
-    /// Makes an icon of a square image: `0xAARRGGBB` words, top row first, with straight
-    /// alpha. Windows multiplies the colours by the alpha itself when it draws the icon, so
-    /// premultiplied pixels would come out too dark.
     pub(super) fn new(pixels: &[u32]) -> Result<Self, Error> {
-        // Windows takes the shape from the alpha channel and ignores the mask, but an icon
-        // cannot be made without one.
         let clear = vec![0; pixels.len()];
 
         let colour = GdiBitmap::new(pixels, Depth::Colour)?;
@@ -36,7 +28,6 @@ impl Icon {
         icon.map(Self).map_err(os("CreateIconIndirect"))
     }
 
-    /// The handle, valid as long as `self`.
     pub(super) fn handle(&self) -> HICON {
         self.0
     }
@@ -48,17 +39,13 @@ impl Drop for Icon {
         // destroyed exactly once, here.
         let destroyed = unsafe { DestroyIcon(self.0) };
 
-        // Only an invalid handle makes this fail, which ownership rules out.
         debug_assert!(destroyed.is_ok(), "DestroyIcon failed");
     }
 }
 
-/// What the pixels of a bitmap are.
 #[derive(Debug, Clone, Copy)]
 enum Depth {
-    /// One bit each.
     Mask,
-    /// 32-bit colour with alpha.
     Colour,
 }
 
@@ -71,13 +58,10 @@ impl Depth {
     }
 }
 
-/// A square GDI bitmap, deleted on drop. Never selected into a DC.
 #[derive(Debug)]
 struct GdiBitmap(HBITMAP);
 
 impl GdiBitmap {
-    /// Copies a bitmap out of `words`, which holds one word per pixel of the square whatever
-    /// the depth; a mask uses only the first bits of it.
     fn new(words: &[u32], depth: Depth) -> Result<Self, Error> {
         let side = i32::try_from(words.len().isqrt()).map_err(|source| Error::Oversized {
             call: "CreateBitmap",
@@ -127,8 +111,6 @@ mod tests {
 
     const SIDE: usize = 16;
 
-    /// The red, green and blue of the top-left pixel after drawing an icon of `pixels` on
-    /// opaque blue.
     fn drawn_over_blue(pixels: &[u32; SIDE * SIDE]) -> Result<[u8; 3], Error> {
         let icon = Icon::new(pixels)?;
         let mut surface = Surface::new(SIDE, SIDE, 1.0)?;
@@ -158,7 +140,6 @@ mod tests {
 
     #[test]
     fn icons_take_straight_alpha() -> Result<(), Error> {
-        // White at half alpha. Taken as premultiplied, it would cover the blue completely.
         let [red, green, blue] = drawn_over_blue(&[0x80FF_FFFF; SIDE * SIDE])?;
 
         assert!(
@@ -172,7 +153,6 @@ mod tests {
     #[test]
     fn clear_pixels_leave_the_background_alone_whatever_the_mask_says() -> Result<(), Error> {
         let mut pixels = [0; SIDE * SIDE];
-        // An icon with no visible pixel at all counts as having no alpha channel.
         pixels[SIDE * SIDE - 1] = 0xFFFF_FFFF;
 
         assert_eq!(drawn_over_blue(&pixels)?, [0, 0, 255]);

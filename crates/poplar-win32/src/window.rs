@@ -1,13 +1,3 @@
-//! The widget's window: a layered, click-through popup kept at the bottom of the z-order,
-//! and the message loop that turns its messages into `Event`s.
-//!
-//! The window procedure never touches application state. It only appends to a queue the
-//! window owns, and the application takes events from `Window::next_event`, outside any
-//! window procedure call. A window procedure can run again while an earlier call is still on
-//! the stack (the tray menu's modal loop dispatches timer messages, and many calls send
-//! messages synchronously), and with this split that can never create a second `&mut` to
-//! the application: it only queues another event.
-
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -41,30 +31,22 @@ use poplar_core::settings::{Choice, Group};
 
 const CLASS_NAME: PCWSTR = w!("PoplarWatchWidget");
 
-/// Callback message the tray icon sends to the window.
 pub(super) const WM_TRAY: u32 = WM_APP + 1;
 
-/// Shortest timer period Windows honours (`USER_TIMER_MINIMUM`).
 const MIN_TIMER: Duration = Duration::from_millis(10);
 
-/// Something the application should react to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     Timer(Timer),
-    /// The tray icon was right-clicked.
     TrayMenu,
     Menu(MenuCommand),
-    /// Resolution, DPI or work area may have changed.
     DisplayChanged,
-    /// Explorer restarted and tray icons must be added again.
     TaskbarCreated,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timer {
-    /// Read the counters and redraw the HUD.
     Sample,
-    /// Advance the mascot animation.
     Frame,
 }
 
@@ -83,24 +65,17 @@ impl Timer {
     }
 }
 
-/// Tray menu commands. They arrive as `WM_COMMAND` with the id in the low word of `wParam`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuCommand {
-    /// Toggle "Start with Windows".
     Autostart,
     Exit,
-    /// An item of one of the settings submenus.
     Setting(Choice),
 }
 
-/// Ids of a settings submenu start here, plus the item's place in its group. Each group
-/// leaves room for `SETTING_GROUP_SPAN` items.
 const SETTING_IDS_FROM: u16 = 100;
 const SETTING_GROUP_SPAN: u16 = 20;
 
 impl MenuCommand {
-    /// Ids already in use keep their number, so a command posted from outside (a script,
-    /// a test) keeps meaning the same thing. Id 1 was "Reload config" and stays unused.
     pub(super) fn id(self) -> u16 {
         match self {
             Self::Exit => 2,
@@ -130,7 +105,6 @@ fn setting_id(choice: Choice) -> u16 {
         Group::Color => 2,
     };
 
-    // Every choice is listed in its own group, so the 0 fallback is never taken.
     let place = group
         .choices()
         .iter()
@@ -141,20 +115,14 @@ fn setting_id(choice: Choice) -> u16 {
     SETTING_IDS_FROM + group_index * SETTING_GROUP_SPAN + place
 }
 
-/// The only state the window procedure touches. It is reached through shared references
-/// only, and no borrow of `events` is held across a call out of this module.
 #[derive(Debug)]
 struct Inbox {
     events: RefCell<VecDeque<Event>>,
-    /// Registered message id of `TaskbarCreated`; `None` if registering it failed.
     taskbar_created: Option<NonZeroU32>,
-    /// Set once the window has been destroyed, by `Window::drop` or by the system.
     destroyed: Cell<bool>,
 }
 
 impl Inbox {
-    /// Queues an event unless an identical one is already waiting: two pending timer ticks
-    /// or two clicks on Exit mean the same as one.
     fn push(&self, event: Event) {
         let mut events = self.events.borrow_mut();
 
@@ -168,7 +136,6 @@ impl Inbox {
     }
 }
 
-/// `AC_SRC_OVER` and `AC_SRC_ALPHA` as the byte fields of `BLENDFUNCTION` take them.
 const AC_SRC_OVER_BYTE: u8 = low_byte(AC_SRC_OVER);
 const AC_SRC_ALPHA_BYTE: u8 = low_byte(AC_SRC_ALPHA);
 
@@ -176,29 +143,15 @@ const fn low_byte(value: u32) -> u8 {
     value.to_le_bytes()[0]
 }
 
-/// The widget window and its tray icon. The icon is removed when the window is destroyed,
-/// by drop or by the system, and the window is destroyed on drop.
 #[derive(Debug)]
 pub struct Window {
     hwnd: HWND,
-    /// A leaked `Box<Inbox>`, freed in `Drop` once the window is gone. Held as a raw pointer
-    /// rather than a `Box` so that moving `Window` never asserts unique access to the inbox
-    /// while the window procedure holds the same address.
     inbox: NonNull<Inbox>,
-    /// The tray icon and its images. Fields drop after `Window::drop` has destroyed the
-    /// window, which removes the icon from the notification area, so no image is ever
-    /// destroyed while the shell uses it.
     tray_icon: TrayIcon,
 }
 
 impl Window {
-    /// Creates the window, hidden and empty, and paints the tray icon's images.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn create() -> Result<Self, Error> {
-        // Painted before the window exists, so a failure leaves no window behind.
         let tray_icon = TrayIcon::new()?;
 
         // SAFETY: a null name asks for the executable's own module, which lives as long as
@@ -231,8 +184,6 @@ impl Window {
 
         let title = HSTRING::from(DISPLAY_NAME);
 
-        // LAYERED + TRANSPARENT: per-pixel alpha, and clicks fall through to the desktop.
-        // TOOLWINDOW + NOACTIVATE: not in Alt+Tab, never takes focus.
         // SAFETY: the class is registered, and the window copies the title, which outlives
         // the call. The creation parameter is the leaked inbox, which outlives the window
         // because `Window::drop` frees it only after the window is destroyed, and which is
@@ -274,7 +225,6 @@ impl Window {
         })
     }
 
-    /// The state shared with the window procedure.
     fn inbox(&self) -> &Inbox {
         // SAFETY: `self.inbox` came from `Box::leak` in `create` and is freed only in `Drop`,
         // so it is alive while `self` is borrowed. Neither this type nor the window procedure
@@ -282,9 +232,6 @@ impl Window {
         unsafe { self.inbox.as_ref() }
     }
 
-    /// The window handle, as long as the window exists. The system can destroy the window
-    /// behind our back (on `WM_CLOSE`, for example); after that the handle may be reused
-    /// by another window, so it must not be passed to any call.
     fn live(&self) -> Result<HWND, Error> {
         if self.inbox().destroyed.get() {
             return Err(Error::WindowGone);
@@ -293,8 +240,6 @@ impl Window {
         Ok(self.hwnd)
     }
 
-    /// Waits for the next event, running the message loop as needed. `None` once the
-    /// window has been destroyed and the quit message arrived.
     #[must_use]
     pub fn next_event(&self) -> Option<Event> {
         loop {
@@ -308,8 +253,6 @@ impl Window {
             // posted to this thread.
             let status = unsafe { GetMessageW(&raw mut message, HWND::default(), 0, 0) };
 
-            // 0 is WM_QUIT. -1 reports invalid arguments, which these are not, so it ends
-            // the loop as well rather than spinning.
             if status.0 <= 0 {
                 return None;
             }
@@ -324,11 +267,6 @@ impl Window {
         }
     }
 
-    /// Pixels per DIP on the monitor the window is on.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn scale(&self) -> Result<f32, Error> {
         let hwnd = self.live()?;
 
@@ -339,11 +277,6 @@ impl Window {
         Ok(dpi::scale_for_dpi(dpi))
     }
 
-    /// Starts or restarts a timer that fires every `period`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn set_timer(&self, timer: Timer, period: Duration) -> Result<(), Error> {
         let hwnd = self.live()?;
         let millis = u32::try_from(period.max(MIN_TIMER).as_millis()).unwrap_or(u32::MAX);
@@ -359,11 +292,6 @@ impl Window {
         Ok(())
     }
 
-    /// Moves and sizes the window, at the bottom of the z-order.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn place(&self, (x, y): (i32, i32), (width, height): (i32, i32)) -> Result<(), Error> {
         let hwnd = self.live()?;
 
@@ -372,9 +300,6 @@ impl Window {
             .map_err(os("SetWindowPos"))
     }
 
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn show(&self) -> Result<(), Error> {
         let hwnd = self.live()?;
 
@@ -384,11 +309,6 @@ impl Window {
         Ok(())
     }
 
-    /// Puts the surface's pixels on screen with the window's top-left at `position`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn present(&self, surface: &Surface, (x, y): (i32, i32)) -> Result<(), Error> {
         let hwnd = self.live()?;
 
@@ -428,51 +348,22 @@ impl Window {
         .map_err(os("UpdateLayeredWindow"))
     }
 
-    /// Adds the tray icon, also again after Explorer restarts. Tooltip text beyond what
-    /// Windows shows is cut, here and in the methods below.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn add_tray_icon(&mut self, pose: Pose, tooltip: &str) -> Result<(), Error> {
         self.tray_icon.add(self.live()?, pose, tooltip)
     }
 
-    /// Makes the tray icon show `pose` and `tooltip`, with one shell call at most. Unlike the
-    /// setters below it tries again after a failure, and the call can block while Explorer
-    /// hangs, so this belongs on samples and not on animation frames.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn update_tray_icon(&mut self, pose: Pose, tooltip: &str) -> Result<(), Error> {
         self.tray_icon.update(self.live()?, pose, tooltip)
     }
 
-    /// Changes the tray icon's image. Until the icon is added, and after a failure until
-    /// `update_tray_icon` succeeds, this does nothing and returns `Ok`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn set_tray_pose(&mut self, pose: Pose) -> Result<(), Error> {
         self.tray_icon.set_pose(self.live()?, pose)
     }
 
-    /// Changes the tray icon's tooltip, under the same conditions as `set_tray_pose`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn set_tray_tooltip(&mut self, tooltip: &str) -> Result<(), Error> {
         self.tray_icon.set_tooltip(self.live()?, tooltip)
     }
 
-    /// Shows the tray menu and returns once it closes; see `tray::show_menu`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`Error`] of the Win32 call that failed.
     pub fn show_tray_menu(
         &self,
         problem: Option<&str>,
@@ -491,12 +382,9 @@ impl Drop for Window {
             // allocated at this point.
             let destroyed = unsafe { DestroyWindow(hwnd) };
 
-            // Only an invalid handle makes this fail, which `live` rules out.
             debug_assert!(destroyed.is_ok(), "DestroyWindow failed");
         }
 
-        // A window that still exists could still reach the inbox, so it is leaked rather
-        // than freed. Only a failed DestroyWindow gets here.
         if !self.inbox().destroyed.get() {
             return;
         }
@@ -509,11 +397,6 @@ impl Drop for Window {
     }
 }
 
-/// The primary monitor's work area (the screen minus the taskbar), in physical pixels.
-///
-/// # Errors
-///
-/// Returns the [`Error`] of the Win32 call that failed.
 pub fn work_area() -> Result<ScreenRect, Error> {
     let mut rect = RECT::default();
 
@@ -571,9 +454,6 @@ extern "system" fn window_procedure(
         WM_DESTROY => {
             inbox.destroyed.set(true);
 
-            // Here rather than in `Window::drop`, so the icon also goes when the system
-            // destroys the window (an outside WM_CLOSE, for one). Fails when the icon was
-            // never added or Explorer is not running; either way no icon is left behind.
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "failure leaves nothing to clean up"
@@ -602,7 +482,6 @@ fn default_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-/// Stores the inbox passed to `CreateWindowExW` in the window's user data.
 fn attach_inbox(hwnd: HWND, lparam: LPARAM) {
     // SAFETY: for WM_NCCREATE, lParam points at the CREATESTRUCTW of this creation, valid for
     // the duration of the message.
@@ -616,7 +495,6 @@ fn attach_inbox(hwnd: HWND, lparam: LPARAM) {
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize) };
 }
 
-/// Anything that tries to raise the window is sent back to the bottom of the z-order.
 fn keep_at_bottom(lparam: LPARAM) {
     // SAFETY: for WM_WINDOWPOSCHANGING, lParam points at a WINDOWPOS the system owns and lets
     // the window procedure modify for the duration of the message.
@@ -628,7 +506,6 @@ fn keep_at_bottom(lparam: LPARAM) {
     position.flags &= !SWP_NOZORDER;
 }
 
-/// The event a message stands for, if the application cares about it.
 fn translate(
     message: u32,
     wparam: WPARAM,

@@ -1,12 +1,8 @@
-//! The settings the tray menu offers: its submenus, their items and labels, which item
-//! matches the settings in effect, and what choosing one changes.
-
 use std::time::Duration;
 
 use crate::config::{Anchor, Config, ConfigError, Key};
 use crate::theme::{Rgb, Theme};
 
-/// A submenu of the tray menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Position,
@@ -15,7 +11,6 @@ pub enum Group {
 }
 
 impl Group {
-    /// The submenus in menu order.
     pub const ALL: [Self; 3] = [Self::Position, Self::Interval, Self::Color];
 
     #[must_use]
@@ -27,8 +22,6 @@ impl Group {
         }
     }
 
-    /// The submenu's items in menu order. Items are only ever added at the end, so an
-    /// item's place in its group stays the same across versions.
     #[must_use]
     pub fn choices(self) -> &'static [Choice] {
         match self {
@@ -62,7 +55,6 @@ const COLORS: [Choice; 7] = [
     Choice::Color(Palette::DarkBrown),
 ];
 
-/// A sampling period the menu offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pace {
     OneSecond,
@@ -81,24 +73,14 @@ impl Pace {
     }
 }
 
-/// A colour pair the menu offers. All but `DarkBrown` pair an ink with an outline of opposite
-/// lightness, so one of the two always stands out from the wallpaper behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Palette {
-    /// Near-white ink with a near-black outline: the default.
     White,
-    /// Near-black ink with a near-white outline.
     Black,
-    /// Beaver brown ink with a dark brown outline.
     Brown,
-    /// Pale yellow ink with a dark brown outline.
     Yellow,
-    /// Beige ink with a dark brown outline.
     Beige,
-    /// Warm off-white ink with a dark brown outline.
     Cream,
-    /// Dark brown ink with a near-black outline, so the beaver's eyes are dark. The one pair
-    /// meant for light wallpaper only: on a dark one neither colour stands out.
     DarkBrown,
 }
 
@@ -122,7 +104,6 @@ impl Palette {
     }
 }
 
-/// An item of one of the settings submenus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Position(Anchor),
@@ -160,8 +141,6 @@ impl Choice {
         }
     }
 
-    /// Whether `config` already has this item's setting. A value written by hand that no
-    /// item offers, such as a 3 s interval, matches no item of its group.
     #[must_use]
     pub fn is_current(self, config: &Config) -> bool {
         match self {
@@ -171,7 +150,6 @@ impl Choice {
         }
     }
 
-    /// Changes `config` to this item's setting, leaving everything else as it was.
     pub fn apply(self, config: &mut Config) {
         match self {
             Self::Position(anchor) => config.anchor = anchor,
@@ -180,13 +158,6 @@ impl Choice {
         }
     }
 
-    /// The text of `config.toml` with this item chosen, from its current text (empty when
-    /// there is no file yet). Only this item's keys change; the rest stays as written.
-    ///
-    /// # Errors
-    ///
-    /// The current text's `ConfigError`: a file that does not parse is left for the user to
-    /// fix rather than overwritten.
     pub fn saved_text(self, current: &str) -> Result<String, ConfigError> {
         let mut config = Config::parse(current)?;
         self.apply(&mut config);
@@ -194,7 +165,6 @@ impl Choice {
         Ok(config.update_toml(current, self.keys()))
     }
 
-    /// The keys of `config.toml` this item sets.
     fn keys(self) -> &'static [Key] {
         match self {
             Self::Position(_) => &[Key::Anchor],

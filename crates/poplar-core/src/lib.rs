@@ -1,10 +1,3 @@
-//! The rules of poplar-watch, with no operating system in sight: settings, how they are
-//! parsed and saved, and what the tray menu offers to change, system load arithmetic, the beaver's behaviour and which frame it shows, the
-//! widget's layout and the HUD's geometry, how coverage becomes inked pixels, and whether
-//! the sign-in start entry points at the running executable.
-//!
-//! Everything here is plain Rust, so it is tested without Windows.
-
 pub mod autostart;
 pub mod config;
 pub mod hud;

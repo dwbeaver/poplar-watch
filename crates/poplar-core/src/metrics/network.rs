@@ -1,32 +1,24 @@
-//! Network throughput from cumulative interface byte counters, and how rates are written.
-
 use std::fmt;
 use std::time::Duration;
 
-/// Bytes received and sent since boot, summed over the physical interfaces that are up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetTotals {
     pub received: u64,
     pub sent: u64,
 }
 
-/// Transfer rates over one sampling period.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Throughput {
     pub down: Rate,
     pub up: Rate,
 }
 
-/// Remembers the previous totals so each update yields the rate since then.
 #[derive(Debug, Default)]
 pub(crate) struct NetMeter {
     previous: Option<NetTotals>,
 }
 
 impl NetMeter {
-    /// Rates since the previous update, `elapsed` ago. A missing reading on either side, or no
-    /// elapsed time, reports zero. A counter that went backwards (an adapter reset or was
-    /// removed) also counts as zero rather than a huge spike.
     pub(crate) fn update(&mut self, now: Option<NetTotals>, elapsed: Duration) -> Throughput {
         let previous = std::mem::replace(&mut self.previous, now);
         let seconds = elapsed.as_secs_f64();
@@ -46,8 +38,6 @@ impl NetMeter {
     }
 }
 
-/// A transfer rate in bytes per second. `Display` writes it with a unit chosen so the number
-/// stays below 1000, for example `86 KB/s` or `1.4 MB/s`.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
 pub struct Rate(f64);
 
@@ -70,8 +60,6 @@ impl fmt::Display for Rate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const KB: f64 = 1024.0;
 
-        // Each smaller unit with the decimals it is shown with. A unit is used while the
-        // number, rounded to those decimals, stays below 1000.
         const SMALLER_UNITS: [(&str, f64, i32); 2] = [("KB/s", KB, 0), ("MB/s", KB * KB, 1)];
 
         for (unit, size, decimals) in SMALLER_UNITS {

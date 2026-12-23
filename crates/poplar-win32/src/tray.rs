@@ -1,10 +1,3 @@
-//! The notification-area icon and its right-click menu. Only `Window` uses this module: the
-//! window owns its icon, so the icon can never outlive the window it reports to.
-//!
-//! Every change of the icon is a synchronous call into Explorer, which costs both processes
-//! time and blocks while Explorer hangs. So only what differs from what Explorer already
-//! shows is sent, and after a failure nothing is until the next `TrayIcon::update`.
-
 use std::ops::RangeInclusive;
 
 use windows::core::{HSTRING, PCWSTR};
@@ -29,13 +22,10 @@ use poplar_core::mascot::icon;
 use poplar_core::mascot::state::Pose;
 use poplar_core::settings::{Choice, Group};
 
-/// Identifies this icon among the window's icons; there is only one.
 const ICON_ID: u32 = 1;
 
-/// Length of `NOTIFYICONDATAW::szTip` in UTF-16 units, terminator included.
 const TIP_LEN: usize = 128;
 
-/// Tooltip text in the fixed buffer the shell takes, cut to fit and always terminated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tooltip([u16; TIP_LEN]);
 
@@ -43,7 +33,6 @@ impl Tooltip {
     fn new(text: &str) -> Self {
         let mut units = [0; TIP_LEN];
 
-        // The last unit stays 0 as the terminator.
         for (slot, unit) in units[..TIP_LEN - 1].iter_mut().zip(text.encode_utf16()) {
             *slot = unit;
         }
@@ -52,7 +41,6 @@ impl Tooltip {
     }
 }
 
-/// What the tray icon shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Content {
     pose: Pose,
@@ -60,7 +48,6 @@ struct Content {
 }
 
 impl Content {
-    /// The parts to send so that an icon showing `self` shows `wanted`.
     fn changes_to(&self, wanted: &Self) -> NOTIFY_ICON_DATA_FLAGS {
         let mut changes = NOTIFY_ICON_DATA_FLAGS::default();
 
@@ -76,20 +63,13 @@ impl Content {
     }
 }
 
-/// The tray icon: the beaver in the mascot's current pose, and a tooltip.
 #[derive(Debug)]
 pub(super) struct TrayIcon {
-    /// The image of every pose, at the pose's index. The shell keeps its own copy of the one
-    /// it was given last.
     images: Vec<Icon>,
-    /// What the shell last accepted. `None` until the icon is added, and after a failed call,
-    /// when there is no telling what it shows or whether it is still there.
     shown: Option<Content>,
 }
 
 impl TrayIcon {
-    /// Paints the images at the small-icon size for the primary monitor's DPI. The icon
-    /// itself appears with `add`.
     pub(super) fn new() -> Result<Self, Error> {
         let side = small_icon_side()?;
 
@@ -104,7 +84,6 @@ impl TrayIcon {
         })
     }
 
-    /// Adds the icon for `hwnd` to the notification area, also again after Explorer restarts.
     pub(super) fn add(&mut self, hwnd: HWND, pose: Pose, tooltip: &str) -> Result<(), Error> {
         let content = Content {
             pose,
@@ -114,8 +93,6 @@ impl TrayIcon {
         self.send(hwnd, NIM_ADD, NIF_ICON | NIF_MESSAGE | NIF_TIP, &content)
     }
 
-    /// Brings the icon up to date. After a failure this is what tries again, with everything
-    /// the icon shows, so success means the shell shows just this.
     pub(super) fn update(&mut self, hwnd: HWND, pose: Pose, tooltip: &str) -> Result<(), Error> {
         let wanted = Content {
             pose,
@@ -125,7 +102,6 @@ impl TrayIcon {
         self.show(hwnd, &wanted)
     }
 
-    /// Changes the image alone. Does nothing until the icon is added, or after a failure.
     pub(super) fn set_pose(&mut self, hwnd: HWND, pose: Pose) -> Result<(), Error> {
         let Some(shown) = self.shown else {
             return Ok(());
@@ -134,7 +110,6 @@ impl TrayIcon {
         self.show(hwnd, &Content { pose, ..shown })
     }
 
-    /// Changes the tooltip alone. Does nothing until the icon is added, or after a failure.
     pub(super) fn set_tooltip(&mut self, hwnd: HWND, tooltip: &str) -> Result<(), Error> {
         let Some(shown) = self.shown else {
             return Ok(());
@@ -145,7 +120,6 @@ impl TrayIcon {
         self.show(hwnd, &Content { tooltip, ..shown })
     }
 
-    /// Sends what the shell does not show yet of `wanted`, if anything.
     fn show(&mut self, hwnd: HWND, wanted: &Content) -> Result<(), Error> {
         let changes = match &self.shown {
             Some(shown) => shown.changes_to(wanted),
@@ -159,8 +133,6 @@ impl TrayIcon {
         self.send(hwnd, NIM_MODIFY, changes, wanted)
     }
 
-    /// Sends the parts of `content` that `flags` names, and remembers whether the shell now
-    /// shows it.
     fn send(
         &mut self,
         hwnd: HWND,
@@ -183,7 +155,6 @@ impl TrayIcon {
     }
 }
 
-/// Side of a small icon on the primary monitor, in pixels.
 fn small_icon_side() -> Result<usize, Error> {
     const CALL: &str = "GetSystemMetricsForDpi";
 
@@ -199,12 +170,10 @@ fn small_icon_side() -> Result<usize, Error> {
     usize::try_from(side).map_err(|source| Error::Oversized { call: CALL, source })
 }
 
-/// Takes the icon of `hwnd` out of the notification area.
 pub(super) fn remove(hwnd: HWND) -> Result<(), Error> {
     notify(NIM_DELETE, &identified(hwnd))
 }
 
-/// Notification data that names the icon of `hwnd` and nothing else.
 fn identified(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
         cbSize: struct_size::<NOTIFYICONDATAW>(),
@@ -229,21 +198,12 @@ fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> Result<(), Er
         _ => "Shell_NotifyIconW",
     };
 
-    // Shell_NotifyIconW does not set a last error.
     Err(Error::Os {
         call,
         source: E_FAIL.into(),
     })
 }
 
-/// Shows the menu at the cursor and returns once it closes. The chosen command is posted to
-/// `hwnd` as `WM_COMMAND`. `problem`, when given, heads the menu as a disabled line;
-/// `settings` puts the radio mark on the matching item of each settings submenu, and
-/// `starts_with_windows` sets the check mark of that item.
-///
-/// The menu is built here and destroyed before returning, so nothing is kept between clicks.
-/// Runs a modal message loop: the window procedure keeps running meanwhile, which is safe
-/// because it only queues events.
 pub(super) fn show_menu(
     hwnd: HWND,
     problem: Option<&str>,
@@ -278,8 +238,6 @@ pub(super) fn show_menu(
     // SAFETY: `cursor` is a local, so the out pointer is valid and unaliased for the call.
     unsafe { GetCursorPos(&raw mut cursor) }.map_err(os("GetCursorPos"))?;
 
-    // Without this the menu does not close when the user clicks elsewhere. If it fails, the
-    // menu still works; it may just stay open until dismissed with Esc.
     // SAFETY: takes the handle by value and reads no memory; `Window` passes only a handle
     // it has checked is still alive.
     let _became_foreground = unsafe { SetForegroundWindow(hwnd) };
@@ -293,13 +251,10 @@ pub(super) fn show_menu(
         return Err(Error::last_os("TrackPopupMenu"));
     }
 
-    // Lets the foreground switch above complete, as the TrackPopupMenu documentation asks.
     // SAFETY: posting copies the two zero parameters; no memory is shared with the receiver.
     unsafe { PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0)) }.map_err(os("PostMessageW"))
 }
 
-/// The submenu of `group`, with the radio mark on the item `settings` matches. A value set
-/// by hand that no item offers leaves every item unmarked.
 fn settings_submenu(group: Group, settings: &Config) -> Result<PopupMenu, Error> {
     let submenu = PopupMenu::new()?;
     let choices = group.choices();
@@ -320,7 +275,6 @@ fn settings_submenu(group: Group, settings: &Config) -> Result<PopupMenu, Error>
     Ok(submenu)
 }
 
-/// A popup menu, destroyed on drop.
 struct PopupMenu(HMENU);
 
 impl PopupMenu {
@@ -343,12 +297,9 @@ impl PopupMenu {
         unsafe { AppendMenuW(self.0, flags, usize::from(id), text) }.map_err(os("AppendMenuW"))
     }
 
-    /// Adds `submenu` as an item labelled `label`. Once added, the submenu belongs to this
-    /// menu and is destroyed with it; if adding fails, it is destroyed on its own.
     fn append_submenu(&self, submenu: Self, label: &str) -> Result<(), Error> {
         let label = HSTRING::from(label);
 
-        // With MF_POPUP the item id is the submenu's handle.
         let handle = submenu.0 .0.addr();
 
         // SAFETY: both menus are owned and alive; `label` is a NUL-terminated string that
@@ -356,14 +307,11 @@ impl PopupMenu {
         unsafe { AppendMenuW(self.0, MF_STRING | MF_POPUP, handle, &label) }
             .map_err(os("AppendMenuW(MF_POPUP)"))?;
 
-        // The parent now owns the submenu: DestroyMenu on the parent destroys it too.
         std::mem::forget(submenu);
 
         Ok(())
     }
 
-    /// Marks item `checked` with a radio bullet and clears the marks of the other items with
-    /// ids in `range`.
     fn check_radio(&self, range: RangeInclusive<u16>, checked: u16) -> Result<(), Error> {
         let (first, last) = range.into_inner();
 
@@ -387,7 +335,6 @@ impl Drop for PopupMenu {
         // destroyed exactly once, here.
         let destroyed = unsafe { DestroyMenu(self.0) };
 
-        // Only an invalid handle makes this fail, which ownership rules out.
         debug_assert!(destroyed.is_ok(), "DestroyMenu failed");
     }
 }
@@ -417,14 +364,12 @@ mod tests {
 
     #[test]
     fn after_a_failure_only_an_update_calls_the_shell_again() -> Result<(), Error> {
-        // The shell has no icon of a null window, so every call that reaches it fails.
         let nobody = HWND::default();
         let refused = |outcome| matches!(outcome, Err(Error::Os { .. }));
 
         let mut tray = TrayIcon::new()?;
         tray.shown = Some(content(Pose::Gulp, "a"));
 
-        // Nothing changes, so nothing is sent.
         tray.set_pose(nobody, Pose::Gulp)?;
         assert!(refused(tray.set_pose(nobody, Pose::Reach)));
 

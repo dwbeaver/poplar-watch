@@ -1,9 +1,3 @@
-//! One frame of the whole widget, drawn the same way for the window and for snapshots.
-//!
-//! The HUD and the mascot are drawn as coverage into their own regions, then `theme` turns
-//! coverage into inked, outlined pixels. The HUD is redrawn when a sample arrives; the mascot
-//! region on every animation frame.
-
 mod hud;
 
 use std::path::Path;
@@ -24,16 +18,12 @@ use poplar_win32::gdiplus::{Face, Font, SolidBrush};
 use poplar_win32::surface::Surface;
 use poplar_win32::Error;
 
-/// Em size the sleep letters' font is created at; each letter is drawn magnified from it.
 const LETTER_EM: f32 = 16.0;
 
-/// Capital height of Segoe UI Bold as a fraction of the em.
 const LETTER_CAP_HEIGHT: f32 = 0.7;
 
-/// Letters fainter than this are skipped.
 const INVISIBLE: f32 = 0.004;
 
-/// The widget's pixels and everything needed to redraw them.
 #[derive(Debug)]
 pub(crate) struct Scene {
     layout: Layout,
@@ -44,11 +34,8 @@ pub(crate) struct Scene {
     letter_brush: SolidBrush,
     sprites: SpriteSet,
     canvas: Canvas,
-    /// Where ink goes, for the whole widget.
     coverage: Mask,
-    /// Areas that show the outline colour regardless of coverage.
     backing: Mask,
-    /// Coverage grown by the outline width.
     outline: Mask,
     outline_disk: Disk,
 }
@@ -83,7 +70,6 @@ impl Scene {
         &self.surface
     }
 
-    /// Repaints everything already drawn in new colours.
     pub(crate) fn set_theme(&mut self, theme: Theme) -> Result<(), Error> {
         self.theme = theme;
 
@@ -141,7 +127,6 @@ impl Scene {
         self.ink(region)
     }
 
-    /// Draws the sleep letters with GDI+ into the cleared mascot region.
     fn draw_letters(&mut self, letters: &[Letter]) -> Result<(), Error> {
         for letter in letters.iter().filter(|letter| letter.opacity > INVISIBLE) {
             let position = (
@@ -162,8 +147,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Lays the letters already drawn in `region` over the composited mascot, as coverage,
-    /// and takes the mascot's backing.
     fn merge_mascot(&mut self, region: Region) -> Result<(), Error> {
         let pixels = self.surface.pixels_mut()?;
         let width = self.layout.width;
@@ -184,7 +167,6 @@ impl Scene {
 
         Ok(())
     }
-    /// Turns the coverage of `region`, plus an outline's width around it, into pixels.
     fn ink(&mut self, region: Region) -> Result<(), Error> {
         let area = region.expand(
             self.outline_disk.reach(),
@@ -206,7 +188,6 @@ impl Scene {
         Ok(())
     }
 
-    /// Composites the widget over an opaque background and writes it as a PNG.
     pub(crate) fn save_png_over(&mut self, background: Rgb, path: &Path) -> Result<(), Error> {
         flatten(self.surface.pixels_mut()?, background);
 
@@ -214,7 +195,6 @@ impl Scene {
     }
 }
 
-/// Alpha of a premultiplied `0xAARRGGBB` pixel.
 fn alpha(pixel: u32) -> u8 {
     pixel.to_be_bytes()[0]
 }

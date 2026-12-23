@@ -1,7 +1,3 @@
-//! The HUD block: CPU with its graph, RAM with its figures and bar, and network rates, each
-//! beside its icon, laid out by `poplar_core::hud`. Drawn as white coverage with GDI+;
-//! `theme` inks it afterwards.
-
 use std::fmt;
 
 use poplar_core::hud::icons::{Mark, GAUGE, GLOBE, GRID, LAYERS, STROKE};
@@ -15,7 +11,6 @@ use poplar_core::raster::dim_f32;
 use poplar_win32::gdiplus::{Face, Font, Graphics, Pen, SolidBrush};
 use poplar_win32::Error;
 
-/// Fonts, brush and pens for the block, created once per scene.
 #[derive(Debug)]
 pub(crate) struct Hud {
     layout: HudLayout,
@@ -25,7 +20,6 @@ pub(crate) struct Hud {
     graph_pen: Pen,
     icon_pen: Pen,
     bar_pen: Pen,
-    /// As wide as the bar is tall, so one round-capped line is the whole filled bar.
     bar_fill_pen: Pen,
 }
 
@@ -43,7 +37,6 @@ impl Hud {
         })
     }
 
-    /// Draws the block with its top-left corner at `origin`, in DIPs.
     pub(crate) fn draw(
         &mut self,
         graphics: &mut Graphics,
@@ -88,8 +81,6 @@ impl Hud {
         self.dividers(graphics, layout.dividers.map(at))
     }
 
-    /// The icon and title line of a section, its name dim. Returns the left edge and
-    /// baseline for its value.
     fn section(
         &mut self,
         graphics: &mut Graphics,
@@ -124,7 +115,6 @@ impl Hud {
         ))
     }
 
-    /// A section's value at full ink, the same size and weight as its name.
     fn value(
         &mut self,
         graphics: &mut Graphics,
@@ -136,8 +126,6 @@ impl Hud {
         graphics.text(&self.title, &self.brush, at, text)
     }
 
-    /// The last minute of CPU load, 0% at the bottom and 100% at the top, oldest at the
-    /// left: the area under the line faint, the line itself solid.
     fn graph(
         &mut self,
         graphics: &mut Graphics,
@@ -145,7 +133,6 @@ impl Hud {
         history: &History,
     ) -> Result<(), Error> {
         let step = area.width / dim_f32(HISTORY_LEN - 1);
-        // Keep the line's own width inside the graph's box.
         let inset = GRAPH_LINE / 2.0;
         let usable = area.height - GRAPH_LINE;
 
@@ -165,13 +152,11 @@ impl Hud {
         graphics.polyline(&self.graph_pen, points())
     }
 
-    /// A capsule outline filled from the left in proportion to `fraction`.
     fn bar(&mut self, graphics: &mut Graphics, bar: Rect, fraction: f32) -> Result<(), Error> {
         let radius = bar.height / 2.0;
         let middle = bar.top + radius;
         let (left_end, right_end) = (bar.left + radius, bar.right() - radius);
 
-        // The outline's centre line, half a pen inside the bar.
         let outline = radius - BAR_OUTLINE / 2.0;
         let (top, bottom) = (middle - outline, middle + outline);
 
@@ -188,7 +173,6 @@ impl Hud {
         })
     }
 
-    /// Download then upload rate on one line.
     fn rates(
         &mut self,
         graphics: &mut Graphics,
@@ -226,7 +210,6 @@ impl Hud {
         )
     }
 
-    /// Faint lines between the sections, kept on whole pixel rows so they stay sharp.
     fn dividers(&mut self, graphics: &mut Graphics, dividers: [Rect; 2]) -> Result<(), Error> {
         let scale = graphics.scale();
         let snap = |dips: f32| (dips * scale).round() / scale;
@@ -243,7 +226,6 @@ impl Hud {
     }
 }
 
-/// One line of text placed by `at`, offset by `origin`.
 fn line(
     graphics: &mut Graphics,
     font: &Font,
@@ -260,7 +242,6 @@ fn line(
     )
 }
 
-/// Draws an icon's marks in grid units; the caller has zoomed the grid onto the icon box.
 fn draw_icon(
     graphics: &mut Graphics,
     pen: &Pen,
