@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "poplar-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "png",
  "serde",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "poplar-watch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "poplar-core",
  "poplar-win32",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "poplar-win32"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "poplar-core",
  "windows",
